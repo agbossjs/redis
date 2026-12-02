@@ -9,7 +9,7 @@
  * user before the script runs.
  */
 import { randomUUID } from "node:crypto";
-import { StoreOutcomeSource, StoreOutcomeUnknownError } from "@agboss/core/stores";
+import { isStoreOutcomeUnknown, StoreError, StoreOutcomeSource } from "@agboss/core/stores";
 import { seconds } from "@agboss/core/units";
 import { ClientClosedError, ClientOfflineError, createClient, ErrorReply } from "@redis/client";
 import { ExecutionRecordStatus, StoreClock, StoreTimeSource } from "@agboss/core";
@@ -105,11 +105,11 @@ describe.skipIf(DURABLE_URL === "")(
       const connection = await throughProxy();
       proxy.dropAfter(/EVALSHA/u);
 
-      const error = await runScript(connection.client, SET, [key("applied")], ["1"]).catch(
+      const error = await runScript(connection.native, SET, [key("applied")], ["1"]).catch(
         (caught: unknown) => caught,
       );
 
-      expect(error).toBeInstanceOf(StoreOutcomeUnknownError);
+      expect(error).toBeInstanceOf(StoreError.OutcomeUnknown);
       expect(error).toMatchObject({
         code: "store.outcome-unknown",
         source: StoreOutcomeSource.Transport,
@@ -125,7 +125,7 @@ describe.skipIf(DURABLE_URL === "")(
       const leases = new RedisExecutionLeaseRepository(
         connection,
         clock,
-        new TestApplicationContext({}, "instance-lost-answer"),
+        new TestApplicationContext("instance-lost-answer"),
         new SharedKeptIds(),
       );
       proxy.dropAfter(/EVALSHA/u);
@@ -134,21 +134,21 @@ describe.skipIf(DURABLE_URL === "")(
         .acquire("default", "lost-answer-1", seconds(30))
         .catch((caught: unknown) => caught);
 
-      expect(error).toBeInstanceOf(StoreOutcomeUnknownError);
+      expect(error).toBeInstanceOf(StoreError.OutcomeUnknown);
       await applied(async () => direct.exists(`${PREFIX}lease:["default","lost-answer-1"]`), 1);
     });
 
     it("the link cut before the EVALSHA bytes reach the server: unknown all the same, and nothing applied", async () => {
       const connection = await throughProxy();
       proxy.freeze();
-      const call = runScript(connection.client, SET, [key("never-arrived")], ["1"]).catch(
+      const call = runScript(connection.native, SET, [key("never-arrived")], ["1"]).catch(
         (caught: unknown) => caught,
       );
       await written();
       proxy.drop();
 
       // the client cannot tell this from a lost answer: the wrongly unknown costs one takeover
-      expect(await call).toBeInstanceOf(StoreOutcomeUnknownError);
+      expect(await call).toBeInstanceOf(StoreError.OutcomeUnknown);
       expect(await direct.exists(key("never-arrived"))).toBe(0);
       proxy.reconnect();
     });
@@ -158,12 +158,12 @@ describe.skipIf(DURABLE_URL === "")(
       proxy.drop();
       await vi.waitFor(
         () => {
-          expect(connection.client.isReady).toBe(false);
+          expect(connection.native.isReady).toBe(false);
         },
         { timeout: 10_000 },
       );
 
-      const call = runScript(connection.client, SET, [key("queued")], ["1"]);
+      const call = runScript(connection.native, SET, [key("queued")], ["1"]);
       const settled = vi.fn();
       void call.then(settled, settled);
       await written();
@@ -179,12 +179,12 @@ describe.skipIf(DURABLE_URL === "")(
       const connection = await throughProxy();
       await connection.onDestroy();
 
-      const error = await runScript(connection.client, SET, [key("closed")], ["1"]).catch(
+      const error = await runScript(connection.native, SET, [key("closed")], ["1"]).catch(
         (caught: unknown) => caught,
       );
 
       expect(error).toBeInstanceOf(ClientClosedError);
-      expect(error).not.toBeInstanceOf(StoreOutcomeUnknownError);
+      expect(isStoreOutcomeUnknown(error)).toBe(false);
     });
 
     it("a command on an offline client without an offline queue never left: ClientOfflineError, known", async () => {
@@ -221,13 +221,13 @@ describe.skipIf(DURABLE_URL === "")(
       await direct.rPush(key("a-list"), "x");
 
       const error = await runScript(
-        connection.client,
+        connection.native,
         SET_THEN_WRONGTYPE,
         [key("before-the-error"), key("a-list")],
         ["1"],
       ).catch((caught: unknown) => caught);
 
-      expect(error).toBeInstanceOf(StoreOutcomeUnknownError);
+      expect(error).toBeInstanceOf(StoreError.OutcomeUnknown);
       expect(error).toHaveProperty("cause.message", expect.stringContaining("WRONGTYPE"));
       expect(error).toHaveProperty("cause.message", expect.stringContaining("@user_script"));
       expect(await direct.get(key("before-the-error"))).toBe("1");
@@ -248,7 +248,7 @@ describe.skipIf(DURABLE_URL === "")(
         );
 
         expect(error).toBeInstanceOf(ErrorReply);
-        expect(error).not.toBeInstanceOf(StoreOutcomeUnknownError);
+        expect(isStoreOutcomeUnknown(error)).toBe(false);
         expect(error).toHaveProperty("message", expect.stringMatching(/^NOPERM /u));
         expect(await direct.exists(key("denied"))).toBe(0);
       } finally {
@@ -263,12 +263,12 @@ describe.skipIf(DURABLE_URL === "")(
       await direct.scriptLoad(read.source);
       proxy.dropAfter(/EVALSHA/u);
 
-      const error = await runScript(connection.client, read, [key("a-read")], []).catch(
+      const error = await runScript(connection.native, read, [key("a-read")], []).catch(
         (caught: unknown) => caught,
       );
 
       expect(error).toBeInstanceOf(Error);
-      expect(error).not.toBeInstanceOf(StoreOutcomeUnknownError);
+      expect(isStoreOutcomeUnknown(error)).toBe(false);
     });
 
     const clock = { now: () => new Date(), sleep: () => Promise.resolve(), monotonicNow: () => 0 };
@@ -278,7 +278,7 @@ describe.skipIf(DURABLE_URL === "")(
       const limits = new RedisRateLimitRepository(
         connection,
         clock,
-        new TestApplicationContext({}, "instance-limits"),
+        new TestApplicationContext("instance-limits"),
       );
       const slot = await limits.acquire("outcome-slots", 1, seconds(30));
       if (slot === undefined) throw new Error("a free slot is taken");
@@ -302,7 +302,7 @@ describe.skipIf(DURABLE_URL === "")(
       const queue = new RedisChildExecutionQueueRepository(
         connection,
         clock,
-        new TestApplicationContext({}, "instance-queue"),
+        new TestApplicationContext("instance-queue"),
         new RecordingLogger(),
       );
       proxy.dropAfter(/EVALSHA/u);
@@ -320,7 +320,7 @@ describe.skipIf(DURABLE_URL === "")(
       expect(saved).toMatchObject({ code: "store.outcome-unknown", store: "RedisConnection" });
       await applied(async () => direct.exists(`${PREFIX}child:["default","outcome-child"]`), 1);
       expect(depth).toBeInstanceOf(Error);
-      expect(depth).not.toBeInstanceOf(StoreOutcomeUnknownError);
+      expect(isStoreOutcomeUnknown(depth)).toBe(false);
     });
   },
 );

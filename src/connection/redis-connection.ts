@@ -1,12 +1,7 @@
-import {
-  ApplicationContext,
-  Clock,
-  EnvironmentField,
-  Injectable,
-  type OnDestroy,
-  type OnInit,
-} from "@agboss/core";
+import { Clock, Injectable, type OnDestroy, type OnInit, type StoreDescriptor } from "@agboss/core";
+import { CLUSTER_SETTINGS, type OnAbandon, type ResolvedSettings } from "@agboss/core/stores";
 import { createClient } from "@redis/client";
+import type { NodeRedisClient, RedisClient } from "./redis-client.js";
 import { closeBounded, destroyed } from "./close-bounded.js";
 import { RedisConnectionClosedError, RedisSettingsError } from "../errors.js";
 import {
@@ -17,16 +12,13 @@ import {
   type RedisDurabilityOptOut,
 } from "./durability.js";
 import { requireOnePrimary, topologyOfServer, type RedisTopology } from "./deployment.js";
+import { settingsOfResolved } from "./driver-settings.js";
 import {
   checkedWatchLivenessOf,
   DEFAULT_KEY_PREFIX,
   DEFAULT_WATCH_LIVENESS_SECONDS,
-  settingsOfEnvironment,
   type RedisConnectionSettings,
 } from "./settings.js";
-
-/** The client of one application instance (node-redis, RESP2 replies). */
-export type RedisClient = ReturnType<typeof createClient>;
 
 /** How many times the first connection is retried before `onInit` fails (about 1.5 s in all). */
 export const START_CONNECT_RETRIES = 5;
@@ -84,9 +76,9 @@ type ReconnectStrategy = (retries: number, cause: Error) => number | Error;
 export function clientOf(
   url: string,
   strategyOf: (wasReady: () => boolean) => ReconnectStrategy = reconnectStrategyOf,
-): RedisClient {
+): NodeRedisClient {
   let wasReady = false;
-  let client: RedisClient;
+  let client: NodeRedisClient;
   try {
     client = createClient({
       url,
@@ -109,30 +101,52 @@ export function clientOf(
 }
 
 /**
- * The Redis server of one application instance: one node-redis client on the environment's
- * `redisUrl`, shared by every Redis store the application lists. At `onInit` it connects and
+ * The settings of a connection: the resolved settings of the application's `@ClusterStorage` of
+ * `RedisDriver` (agbossjs/agboss#1321), else the settings object a script or a test gave. An
+ * application with no Redis storage and no object is `RedisSettingsError`: the environment is no
+ * source of the connection any more (agbossjs/agboss#1324).
+ */
+function settingsOf(
+  source: RedisConnectionSettings | ResolvedSettings | undefined,
+): RedisConnectionSettings {
+  if (source === undefined)
+    throw new RedisSettingsError({
+      message:
+        "the Redis stores need the application's @ClusterStorage({ driver: RedisDriver({ url: secret(…) }) }) — the server they open",
+    });
+  if ("kind" in source) return settingsOfResolved(source);
+  return source;
+}
+
+/**
+ * The Redis server of one application instance: one node-redis client on the `url` of the
+ * application's `@ClusterStorage({ driver: RedisDriver({ url }) })`, shared by every Redis store the
+ * application lists. At `onInit` it connects and
  * checks the server keeps an acknowledged write across a crash (`appendonly yes`,
  * `appendfsync always`): otherwise it fails with `RedisDurabilityError` and closes the client,
- * unless `redisDurabilityOptOut` names the lost guarantee. At `onDestroy`, after its stores, it
- * closes the client. Created by the container (`deps: [ApplicationContext]`) or by a script or a
+ * unless the driver's `durabilityOptOut` names the lost guarantee. At `onDestroy`, after its stores, it
+ * closes the client. Created by the container (`deps: [CLUSTER_SETTINGS, Clock]`) or by a script or a
  * test (`new RedisConnection({ url })`). Only coordination stores live here (leases, rate limits,
  * the child queue); fenced effects and outbound calls stay on a durable store (agbossjs/agboss#526).
  */
-@Injectable({
-  deps: [ApplicationContext, Clock],
-  // checked at the application's assembly (agbossjs/agboss#511): a contract without redisUrl
-  // fails with [environment.missing-field] before anything starts
-  environmentFields: {
-    redisUrl: EnvironmentField.secret(),
-    redisDurabilityOptOut: EnvironmentField.text({ optional: true }),
-    redisKeyPrefix: EnvironmentField.text({ optional: true }),
-    redisWatchLivenessSeconds: EnvironmentField.integer({ optional: true }),
-  },
-})
-export class RedisConnection implements OnInit, OnDestroy {
-  /** The instance's client: every store's commands and scripts. */
+@Injectable({ deps: [CLUSTER_SETTINGS, Clock] })
+export class RedisConnection implements OnInit, OnDestroy, OnAbandon {
+  /**
+   * Its own backend: the connection a `@ClusterStorage` of `RedisDriver` makes, reading the cluster's
+   * settings (`CLUSTER_SETTINGS`); a fault set's pod puts it, with the Redis stores, on that storage.
+   */
+  static readonly store: StoreDescriptor = { backend: "redis" };
+
+  /** The instance's client, as the package's interface: every store's commands and scripts. */
   readonly client: RedisClient;
-  /** What every key of the stores starts with (`redisKeyPrefix`, default `agboss:`). */
+  /**
+   * The node-redis client behind `client`: the package's own checks and its tests use it for the
+   * commands the interface leaves out (`CONFIG`, `INFO`, `SCAN`, `FLUSHDB`, …).
+   *
+   * @internal
+   */
+  readonly native: NodeRedisClient;
+  /** What every key of the stores starts with (the driver's `keyPrefix`, default `agboss:`). */
   readonly keyPrefix: string;
   /**
    * The clock that bounds the close at the stop (agbossjs/agboss#923); none: the close is in order only.
@@ -142,7 +156,7 @@ export class RedisConnection implements OnInit, OnDestroy {
   readonly clock: Clock | undefined;
   /**
    * How long the child queue's watch may go without noticing a silently dead connection, in seconds
-   * (`redisWatchLivenessSeconds`, agbossjs/agboss#789).
+   * (the driver's `timeouts.watchLiveness`, agbossjs/agboss#789).
    *
    * @internal
    */
@@ -150,7 +164,7 @@ export class RedisConnection implements OnInit, OnDestroy {
   readonly #optOut: RedisDurabilityOptOut | undefined;
   readonly #url: string;
   /** The subscribers handed out and not ended yet: a stop that gave their owner up destroys them. */
-  readonly #subscribers = new Set<RedisClient>();
+  readonly #subscribers = new Set<NodeRedisClient>();
   /** Aborted when `onDestroy` starts: no subscriber is handed out any more (#954). */
   readonly #closed = new AbortController();
 
@@ -158,16 +172,16 @@ export class RedisConnection implements OnInit, OnDestroy {
    * @param clock bounds the close at the stop (agbossjs/agboss#923); a connection built without
    *   one closes in order only.
    */
-  constructor(source: ApplicationContext | RedisConnectionSettings, clock?: Clock) {
+  constructor(source?: RedisConnectionSettings | ResolvedSettings, clock?: Clock) {
     this.clock = clock;
-    const settings =
-      source instanceof ApplicationContext ? settingsOfEnvironment(source.environment) : source;
+    const settings = settingsOf(source);
     this.#optOut = settings.durabilityOptOut;
     this.keyPrefix = settings.keyPrefix ?? DEFAULT_KEY_PREFIX;
     this.#url = settings.url;
     this.watchLivenessSeconds =
       checkedWatchLivenessOf(settings.watchLivenessSeconds) ?? DEFAULT_WATCH_LIVENESS_SECONDS;
-    this.client = clientOf(settings.url);
+    this.native = clientOf(settings.url);
+    this.client = this.native;
   }
 
   /**
@@ -181,7 +195,7 @@ export class RedisConnection implements OnInit, OnDestroy {
    *
    * @internal
    */
-  subscriber(): RedisClient {
+  subscriber(): NodeRedisClient {
     if (this.#closed.signal.aborted) throw new RedisConnectionClosedError();
     const client = clientOf(this.#url, subscriberReconnectStrategyOf);
     // the watch's owner closes it; one the stop gave up on is destroyed with the connection (#954)
@@ -197,7 +211,7 @@ export class RedisConnection implements OnInit, OnDestroy {
    */
   async durability(): Promise<RedisDurability> {
     const problems = await durabilityProblemsOfServer((parameter) =>
-      this.client.configGet(parameter),
+      this.native.configGet(parameter),
     );
     return durabilityOf(problems, this.#optOut);
   }
@@ -218,7 +232,7 @@ export class RedisConnection implements OnInit, OnDestroy {
    * (agbossjs/agboss#891: `requireSupportedTopology()` does).
    */
   topology(): Promise<RedisTopology> {
-    return topologyOfServer((section) => this.client.info(section));
+    return topologyOfServer((section) => this.native.info(section));
   }
 
   /**
@@ -241,7 +255,7 @@ export class RedisConnection implements OnInit, OnDestroy {
    * acknowledged write, is refused.
    */
   async onInit(): Promise<void> {
-    await this.client.connect();
+    await this.native.connect();
     try {
       await this.requireSupportedTopology();
       await this.requireDurability();
@@ -259,6 +273,19 @@ export class RedisConnection implements OnInit, OnDestroy {
   async onDestroy(): Promise<void> {
     this.#closed.abort();
     for (const subscriber of [...this.#subscribers]) destroyed(subscriber);
-    await closeBounded(this.client, this.clock);
+    await closeBounded(this.native, this.clock);
+  }
+
+  /**
+   * The stop's last resort (agbossjs/agboss#954, #1432): its end passed with `onDestroy` still
+   * running — a quiet server never answered the `QUIT` — and the stop gave that hook up and returns.
+   * Called once, synchronously: no subscriber is handed out any more, every socket this connection
+   * opened (the subscribers, the main client's) is destroyed now, so none is open when the stop
+   * returns. Never throws (the core drops a throw anyway); a socket already closed is left as it is.
+   */
+  onAbandon(): void {
+    this.#closed.abort();
+    for (const subscriber of [...this.#subscribers]) destroyed(subscriber);
+    destroyed(this.native);
   }
 }

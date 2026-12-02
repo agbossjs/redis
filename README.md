@@ -1,6 +1,7 @@
 # @agboss/redis
 
-Redis coordination stores for [AGBoss](https://github.com/agbossjs/agboss): several application
+Redis coordination stores for [AGBoss](https://github.com/agbossjs/agboss) — HarnessDSL, a typed language for agent harnesses, embedded in TypeScript and compiled to LangGraph. They are the fast
+coordination part of what makes its guarantees under failure hold across instances: several application
 instances share execution leases, the child queue and provider rate limits on one Redis — fast,
 short-lived coordination state. Not a whole application: threads, checkpoints, fenced effects,
 outbound calls, pauses, records, the audit log, the kept execution ids and the A2A tasks stay in
@@ -10,11 +11,11 @@ PostgreSQL or MongoDB (agbossjs/agboss#527, #693, #824).
 
 ## The stores
 
-| Contract                        | Store                                | How it maps to Redis                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| ------------------------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ExecutionLeaseRepository`      | `RedisExecutionLeaseRepository`      | one hash per tree; every operation one Lua script; expiry by the server's `TIME` inside the script; epochs only grow                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `ChildExecutionQueueRepository` | `RedisChildExecutionQueueRepository` | a hash per child, one sorted set of the queued (deepest first, then longest waiting); save, claim, complete each one script; the depth (`countByStatus`) one script over the queued by time and the running, kept by the same scripts; the watch (`watchQueued`, agbossjs/agboss#777): the save script publishes on `<prefix>child-queued`, each instance subscribes on a connection of its own — a child another instance queued is claimed at once, not at the 30 s sweep; a dropped subscription reconnects (1 s doubling, at most 30 s), subscribes again and wakes once, the sweep the floor |
-| `RateLimitRepository`           | `RedisRateLimitRepository`           | slots a sorted set (slot → its end), windows a sorted set and a hash, pauses a string — each operation one script                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Contract                        | Store                                | How it maps to Redis                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ------------------------------- | ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ExecutionLeaseRepository`      | `RedisExecutionLeaseRepository`      | `ClusterExecutionLeaseRepository` over `RedisClusterCoordinator`: one hash per tree; every operation one Lua script; expiry by the server's `TIME`; the counter only grows; the **database's lease row is the authority** (D6, below)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `ChildExecutionQueueRepository` | `RedisChildExecutionQueueRepository` | a hash per child, one sorted set of the queued (deepest first, then longest waiting) and one of the isolated workers' children (#1286b: the general claim never takes them; `OtherWorker` children skip the instance that queued them); save, claim, targeted claim, withdraw, complete each one script; the depth (`countByStatus`) one script over the queued by time and the running, kept by the same scripts; the watch (`watchQueued`, agbossjs/agboss#777): the save script publishes on `<prefix>child-queued`, each instance subscribes on a connection of its own — a child another instance queued is claimed at once, not at the 30 s sweep; a dropped subscription reconnects (1 s doubling, at most 30 s), subscribes again and wakes once, the sweep the floor |
+| `RateLimitRepository`           | `RedisRateLimitRepository`           | slots a sorted set (slot → its end), windows a sorted set and a hash, pauses a string — each operation one script                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 
 Why these and no other: the core's one-backend rule (#526) binds the fenced-effect and outbound-call
 stores to the lease store; rate limits, the queue and the audit log are on any backend. Of those,
@@ -51,36 +52,100 @@ fenced-effect or outbound-call store fails assembly with `[application.store-bac
   applications that make no fenced write or outbound call; their other stores (records, trees,
   pauses, checkpoints) on PostgreSQL or MongoDB.
 
+## The cluster lease: the database's row is the authority (D6)
+
+Under `@ClusterStorage` the lease store (`RedisExecutionLeaseRepository`, a core
+`ClusterExecutionLeaseRepository`) splits the work between two stores:
+
+- **Redis decides liveness** — who holds a tree's lease and until when — by the server's own `TIME`,
+  one Lua script per take, renewal, release, retire, yield and reclaim. The counter of a tree's
+  token only grows and a lease key is never deleted or given an expiry, also none on a paused
+  tree's release.
+- **The database's lease row** (the store under `EXECUTION_ID_STORE`) is the authority for the
+  token, the stop mark, the external pause and its fence; its fencing stores check that row in their
+  own transaction. So the row is written first and Redis acknowledges after:
+  - a take (`acquire`, `reclaim`) is mirrored into the row before it is handed out;
+  - a release or a retire is written to the row before the key changes;
+  - a mark (cancel, stop, pause, unpause) is written to the row, with its status-history row, and
+    pushed to Redis after: a cache key `<prefix>lease-marks:[tenant, root]` and a message on
+    `<prefix>lease-marks` that never lower what they hold (the cancel, the stop mode and the fence
+    only escalate; the pause is the one mark the database lifts, so a push of none clears it). Every
+    read of a mark is the row's, never Redis's: a Redis that is flushed loses no mark.
+- **A Redis behind the row** (a flush, a restore from an old snapshot, a failover to a stale
+  replica: its counter starts again) can never hand out a stale token: the row refuses it, the take
+  is given back, `RAISE_EPOCH` lifts the counter to at least the row's token — never lowering it —
+  and the take is asked again, three times; a Redis that stays behind fails the call closed with
+  `StoreError.ClusterLeaseBehind` (`store.cluster-lease-behind`), nothing handed out. Any failure to
+  mirror a lease into the row ends the call the same way.
+- A mark whose push to Redis fails rejects the call **after** the mark is durable; a repeat of the
+  command pushes again.
+
+The package passes the core's `executionLeaseClusterContract` (`tests/contracts/cluster-lease.test.ts`).
+
+## The driver
+
+```ts no-check: the application's storage components are not part of this package
+import { ClusterStorage, DatabaseStorage, env, secret } from "@agboss/core";
+import { PostgresDriver } from "@agboss/postgres";
+import { RedisDriver } from "@agboss/redis";
+import { sec } from "@agboss/core/units";
+
+@DatabaseStorage({ driver: PostgresDriver({ url: secret("POSTGRES_URL") }) })
+export class Database {}
+
+@ClusterStorage({
+  driver: RedisDriver({
+    url: secret("REDIS_URL"),
+    keyPrefix: "orders:",
+    timeouts: { watchLiveness: sec(10) }, // the child queue's watch; at least 2 s
+  }),
+})
+export class Cluster {}
+```
+
+`RedisDriver` is the cluster's driver: the connection and the three coordination stores, on the
+backend `redis`. The lease store's ids and marks go to the database driver's lease store (the
+container binds it under `EXECUTION_ID_STORE`). `timeouts` is `DriverTimeouts` in `Milliseconds`
+(`watchLiveness` only: Redis has no command or transaction timeout of its own). The driver is the
+only source of the connection's settings (agbossjs/agboss#1324: no environment field); a script or a
+test builds one from a settings object, `new RedisConnection({ url, … })`.
+
 ## Listing the stores, and the kept execution ids
 
 `REDIS_COORDINATION_STORES` is every store of this package — the leases, the child queue, the rate
-limits — to spread into `@Application({ providers })` (agbossjs/agboss#891); `agboss describe` still
-names each one. They are **coordination only**: pair them with the durable stores of PostgreSQL or
-MongoDB that leave the coordination and fencing stores out (`POSTGRES_DURABLE_STORES`,
-`MONGODB_DURABLE_STORES`), and list no fenced-effect or outbound-call store.
+limits — and what `RedisDriver` provides beside `RedisConnection` (agbossjs/agboss#891, #1321). They
+are **coordination only**: the database storage's driver (PostgreSQL's or MongoDB's) provides the
+durable stores and the fencing ones — a fenced-effect or outbound-call store is the database's, never
+Redis's. A store class listed in `@Application({ providers })` beside a `storage` is
+`[storage.providers-conflict]`: choose it in the driver. The coordination stores and the connection
+declare `static store = { backend: "redis" }`, which is how an application assembly — and the core's
+fault suite, whose hybrid set puts the SQLite fencing stores on the database storage and these on the
+cluster's — tells them from the database's.
 
 Every execution id is kept forever by the lease store (`claimExecutionId`, #591), and so is every
-tree's **cancel mark** (`requestCancel` / `isCancelRequested`, agbossjs/agboss#909, #1117, #1152): the
+tree's **marks** (cancel, stop, pause, `requestCancel` / `isCancelRequested`, agbossjs/agboss#909, #1117, #1152, #1341): the
 mark is permanent and lives on the tree's lease row of the durable store (PostgreSQL, MongoDB), where
-its fencing stores read it. Redis keeps neither: `RedisExecutionLeaseRepository` hands both to the
-store under `EXECUTION_ID_STORE` and writes nothing of them to Redis, so a Redis that is flushed,
-restarted from an old snapshot or failed over loses no cancel (a test empties a Redis and reads the
-mark back). The store under that token must be a durable lease store, not a stand-in that keeps ids
-only: the core's `ExecutionIdStore` carries `requestCancel` and `isCancelRequested`, so a store
-without them does not compile (agbossjs/agboss#1198). The application gives it its
+its fencing stores read it. Redis keeps neither as an authority: `RedisExecutionLeaseRepository`
+hands both to the store under `EXECUTION_ID_STORE` first (a cache of the marks follows in Redis, never
+read back), so a Redis that is flushed, restarted from an old snapshot or failed over loses no mark
+(a test empties a Redis and reads the marks back). The store under that token must be a durable lease store, not a stand-in that keeps ids
+only: the core's `ExecutionIdStore` carries the marks and the cluster mirror (`syncClusterLease`,
+`endClusterLease`, `mirroredLeaseOf`), so a store without them does not compile (agbossjs/agboss#1198). The application gives it its
 durable lease store by class — created by the container under that token only, so it is neither a
 second lease store (`[di.ambiguous-implementation]`) nor made with `new`:
 
-```ts no-check: @agboss/mongodb is no dependency of this package
-import { EXECUTION_ID_STORE, provide } from "@agboss/core";
-import { MONGODB_DURABLE_STORES, MongoConnection, MongoExecutionLeaseRepository } from "@agboss/mongodb";
-import { REDIS_COORDINATION_STORES, RedisConnection } from "@agboss/redis";
+```ts no-check: @agboss/postgres is no dependency of this package
+import { ClusterStorage, DatabaseStorage, secret } from "@agboss/core";
+import { PostgresDriver } from "@agboss/postgres";
+import { RedisDriver } from "@agboss/redis";
 
-// @Application({ …, providers: [
-//   MongoConnection, ...MONGODB_DURABLE_STORES,
-//   RedisConnection, ...REDIS_COORDINATION_STORES,
-//   provide(EXECUTION_ID_STORE, MongoExecutionLeaseRepository), // or PostgresExecutionLeaseRepository
-// ] })
+// @Application({ …, storage: { database: Database, cluster: Cluster } })
+// the lease store the database's driver provides is bound under EXECUTION_ID_STORE by the container
+@DatabaseStorage({ driver: PostgresDriver({ url: secret("POSTGRES_URL") }) })
+export class Database {}
+
+@ClusterStorage({ driver: RedisDriver({ url: secret("REDIS_URL") }) })
+export class Cluster {}
 ```
 
 ## Required server settings
@@ -103,7 +168,7 @@ redis-server --appendonly yes --appendfsync always --no-appendfsync-on-rewrite n
 ```
 
 **The durability opt-out** names the guarantee given up and accepts no other value:
-`redisDurabilityOptOut: "acknowledged-writes-may-be-lost"`. With it a server short on the four
+the driver's `durabilityOptOut: RedisDurabilityOptOut.AcknowledgedWritesMayBeLost` (`"acknowledged-writes-may-be-lost"`). With it a server short on the four
 settings starts, and `connection.durability()` reports `{ problems, optOut:
 RedisDurabilityOptOut.AcknowledgedWritesMayBeLost }`. A crash can
 then lose an acknowledged epoch, and the next take grants it again: two holders of one fencing token
@@ -118,7 +183,7 @@ them matters; a child's row goes when its tree ends.
 A Redis write whose answer never came back may still have been applied: a script runs to its end on
 the server (and is never rolled back) even when the connection dies while it runs. Every write of
 the stores — each script that changes a key, and the rate limits' direct `ZREM` and `DEL` — that
-fails after it was sent therefore rejects with `StoreOutcomeUnknownError` (`store.outcome-unknown`,
+fails after it was sent therefore rejects with `StoreError.OutcomeUnknown` (`store.outcome-unknown`,
 `source: Transport`, the driver's error as `cause`). The framework never takes such a call as done
 and never as not done: under a lease it hands the tree over, and the next holder reconciles
 (agbossjs/agboss#1017). A read (the depth script, `GET`, `HGETALL`, `EXISTS`) keeps the driver's
@@ -162,19 +227,21 @@ say (rate-limit slots are not money, Guarantees A10).
 ## The connection
 
 ```ts
-import { Secret } from "@agboss/core";
+import { secret } from "@agboss/core";
+import { sec } from "@agboss/core/units";
+import { RedisDriver, RedisDurabilityOptOut } from "@agboss/redis";
 
-export class AppEnvironment {
-  redisUrl!: Secret; // redis://user:password@host:6379/0 — secret("REDIS_URL")
-  redisDurabilityOptOut?: string; // only "acknowledged-writes-may-be-lost"
-  redisKeyPrefix?: string; // default "agboss:" — several applications on one server
-  redisWatchLivenessSeconds?: number; // the longest a silently dead subscription goes unnoticed: 10 (default), at least 2
-}
+export const driver = RedisDriver({
+  url: secret("REDIS_URL"), // redis://user:password@host:6379/0, read once at start, never printed
+  keyPrefix: "orders:", // default "agboss:" — several applications on one server; or env("REDIS_KEY_PREFIX"), read once at start
+  durabilityOptOut: RedisDurabilityOptOut.AcknowledgedWritesMayBeLost, // only this value, or none
+  timeouts: { watchLiveness: sec(10) }, // the longest a silently dead subscription goes unnoticed: 10 s (default), at least 2 s
+});
 ```
 
 **A subscription that dies silently** (agbossjs/agboss#789) — a half-open TCP connection behind a
 NAT or a load balancer: no FIN, no RST, the wake-ups of the child queue just stop — is noticed
-within `redisWatchLivenessSeconds` (default 10 s, at least 2): the subscriber runs a `PING` every
+within the driver's `timeouts.watchLiveness` (default 10 s, at least 2 s): the subscriber runs a `PING` every
 half of it (5 s; `PING` is allowed on a subscribed connection) and the answer is due within the
 other half; node-redis keeps TCP keepalive on its socket as well. A connection that does not answer
 is destroyed, `child-queue.watch-connection-lost` is logged at `warn`, and a new subscriber
@@ -182,7 +249,7 @@ subscribes after the first pause (1 s), waking the claimers once: a child queued
 waits for neither the sweep nor the next message. The worst case is the bound, plus 1 s, plus a
 connection (a new connection that is swallowed too is dropped at the bound and tried again, 2 s
 later, doubling up to 30 s). A connection that drops loudly reconnects as before.
-The bound of a settings object (`watchLivenessSeconds`) is checked as the environment's is: a whole
+The bound of a settings object (`watchLivenessSeconds`) is checked as the driver's is: a whole
 number of at least 2, else `RedisSettingsError` at construction (agbossjs/agboss#1029).
 
 **One prefix per database.** A lease key is never deleted or expired, and a retired lease is never
@@ -191,10 +258,10 @@ durable store under `EXECUTION_ID_STORE`: a database emptied or replaced under a
 — or two applications on one Redis, each with its own database, under one prefix — hands out an id
 whose lease key already exists, and no take of it would ever succeed. The claim of such an id fails
 with `RedisLeaseKeyConflictError` (`redis.lease-key-conflict`, naming the id only): give each
-database its own `redisKeyPrefix`, or empty the keys of the discarded one. (The PostgreSQL, MongoDB
+database its own `keyPrefix`, or empty the keys of the discarded one. (The PostgreSQL, MongoDB
 and SQLite lease stores keep their ids and their leases in one database, so they cannot disagree.)
 
-`RedisConnection` (`deps: [ApplicationContext]`, or `new RedisConnection({ url })` in a script or a
+`RedisConnection` (`deps: [CLUSTER_SETTINGS, Clock]`, or `new RedisConnection({ url })` in a script or a
 test) holds one [node-redis](https://github.com/redis/node-redis) client (`@redis/client`) per
 application instance. At `onInit` it connects and runs the start checks. If the server is down, the
 start fails after five quick retries instead of hanging; once connected, a dropped connection is
