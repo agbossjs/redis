@@ -1,6 +1,7 @@
 # @agboss/redis
 
-Redis coordination stores for [AGBoss](https://github.com/agbossjs/agboss): several application
+Redis coordination stores for [AGBoss](https://github.com/agbossjs/agboss) — HarnessDSL, a typed language for agent harnesses, embedded in TypeScript and compiled to LangGraph. They are the fast
+coordination part of what makes its guarantees under failure hold across instances: several application
 instances share execution leases, the child queue and provider rate limits on one Redis — fast,
 short-lived coordination state. Not a whole application: threads, checkpoints, fenced effects,
 outbound calls, pauses, records, the audit log, the kept execution ids and the A2A tasks stay in
