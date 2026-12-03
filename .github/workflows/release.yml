@@ -172,7 +172,7 @@ jobs:
           VERSION: ${{ steps.pack.outputs.version }}
           PACKED: ${{ steps.pack.outputs.integrity }}
         run: |
-          for _ in $(seq 10); do
+          for _ in $(seq 60); do
             listed="$(npm view "@agboss/redis@$VERSION" dist.integrity 2>/dev/null || true)"
             if [ "$listed" = "$PACKED" ]; then echo "@agboss/redis@$VERSION: $listed"; exit 0; fi
             sleep 15
