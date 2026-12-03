@@ -8,7 +8,7 @@ tested against the `@agboss/core@X.Y.Z` on npm. Before 1.0 a minor release may b
 exact public surface is `api/redis.api.md`. Issue numbers are agbossjs/agboss's, pull requests
 this repository's.
 
-## [Unreleased] — 0.1.1 (draft: the first release)
+## [0.1.1] — 2026-12-03
 
 The first published version. Redis holds the **coordination stores only** — the execution leases,
 the child queue and the rate limits — beside a durable store (`@agboss/postgres` or
@@ -16,6 +16,21 @@ the child queue and the rate limits — beside a durable store (`@agboss/postgre
 calls, the records, the A2A tasks. `0.1.0` in `package.json` was never published; every entry below
 is against the pre-release builds, so only a store or a test written against `main` of this
 repository changes.
+
+### Changed — breaking
+
+- **The child queue keeps a child's placement** (agbossjs/agboss#1321, #1286): `RedisChildExecutionQueueRepository` stores `placement` and `excludeInstanceId` in the row, keeps the isolated workers' children on a queue of their own (`<prefix>children-queued-isolated`, never taken by the general claim), skips an `OtherWorker` child for the instance that queued it, and adds `findQueuedIsolatedWorkerChildren`, `claimIsolatedWorkerByTenantIdAndExecutionId` and `withdrawByTenantIdAndExecutionIdIfQueued` (one script each, atomic with the claim). The depth counts every queued child, the isolated workers' included.
+- **The Redis lease store is the core's cluster lease store: the database's lease row is the authority** (agbossjs/agboss#1321e, D6): `RedisExecutionLeaseRepository` now extends `ClusterExecutionLeaseRepository` with `RedisClusterCoordinator` (the Lua scripts of the lease's liveness) beside the store under `EXECUTION_ID_STORE`. A take is mirrored into the row before it is handed out, a release or retire is written to the row before the key changes, a mark (cancel, stop, pause, unpause) is written to the row and then pushed to Redis (a cache hash `<prefix>lease-marks:…` and a message on `<prefix>lease-marks` that only escalate: the cancel, the stop mode and the fence never go down). New script `RAISE_EPOCH` lifts a counter that fell behind the row (a flush, a restore, a failover) to at least the row's token and never lowers it; a Redis that stays behind after three catch-ups fails closed with `StoreError.ClusterLeaseBehind`. No lease key gets an expiry. No compatibility with 0.1.0 (D3/D4/D5): the stores' ids and marks are read from the database only.
+- **The connection is the storage's, not the environment's** (agbossjs/agboss#1324): `RedisConnection`
+  reads its settings from the application's `@ClusterStorage({ driver: RedisDriver({ url }) })` (or a
+  settings object a script or a test gives); the `redis…` environment fields, `environmentFields` and the
+  assembly check on them are gone — `RedisDriver`'s `keyPrefix`, `durabilityOptOut` and
+  `timeouts.watchLiveness` are where they went. An application with no Redis storage and no settings
+  fails with `RedisSettingsError`. The connection and the two coordination stores declare
+  `static store = { backend: "redis" }`, which is what puts them on a `@ClusterStorage` in the core's
+  fault suite (`FaultStoreSet.storage` with `cluster`: the SQLite fencing stores on the database, these
+  on Redis). A store class listed in `providers` beside a `storage` is `[storage.providers-conflict]`.
+- **The store errors are the core's `StoreError` variants** (agbossjs/agboss#1325): a command whose answer was lost is `StoreError.OutcomeUnknown` (`store`, `operation`, `source`); an error that already is a store call of unknown outcome passes through, `StoreError.CallTimeout` too (a variant of its own now, no longer a subclass of `StoreError.OutcomeUnknown` — test both with `isStoreOutcomeUnknown(error)` from `@agboss/core/stores`). The `StoreOutcomeUnknownError` and `StoreCallTimeoutError` classes are gone from the core. No migration.
 
 ### Added
 
@@ -78,6 +93,8 @@ repository changes.
   `@agboss/core` from the registry at a published version the peer range names
   (`.agboss-version.json` `source: "registry"`, `node scripts/pin-framework.mjs --registry X.Y.Z`)
   and `ci.yml` passed on that commit; a dry run on every pull request that touches it.
+- **`RedisDriver`, and `RedisClient` as the package's own interface** (agbossjs/agboss#1321f): `@ClusterStorage({ driver: RedisDriver({ url: secret("REDIS_URL"), keyPrefix, durabilityOptOut, timeouts: { watchLiveness } }) })` brings the connection and the three coordination stores; the watch's liveness is a `Milliseconds` of `DriverTimeouts` (the environment's `redis…` fields stay for an application with no storage component). `RedisClient` is an exported interface of the commands the package and its users need (`evalSha`, `eval`, `ping`, `exists`, `get`, `hGetAll`, `zRem`, `del`), no longer node-redis's type; `RedisConnection.native` (internal) is the full client.
+- **`RedisDriver({ keyPrefix })` takes `string | EnvRef<string>`** (agbossjs/agboss#1324): `keyPrefix: env("REDIS_KEY_PREFIX")` is read once when the application starts, as the url's `secret(…)` is (a per-run or per-environment prefix needs no code change), the core resolves it before the connection reads its settings, and every key (leases, the child queue, rate limits, the lease marks' channel) is built from the resolved prefix. The driver's description names the variable (`redis (key prefix from REDIS_KEY_PREFIX)`). An empty prefix is still refused. No migration.
 
 ### Changed
 
@@ -98,6 +115,34 @@ problems })`); `RedisConnection.subscriber()` is `@internal`.
   the parameter `lease` is `duration`, `findQueueDepth` is `countByStatus` (`ChildExecutionQueueCounts`);
   the stored hash fields are unchanged; the connection's environment fields are made by
   `EnvironmentField`'s helpers.
+- **Every Stryker disable hides exactly one mutant, and every module is in a mutation shard or named as not** (agbossjs/redis#50, written agbossjs/agboss#50 as the fragment check wants it; agbossjs/agboss#1353): `check:suppressions` (so `npm run check`) runs `scripts/stryker-disables.mjs`, the core's, on the `@stryker-mutator/instrumenter` Stryker itself uses: only `// Stryker disable next-line <Mutator>: <reason>` (no `disable all`, no range), exactly one mutant ignored on the line below, a file's ignored mutants are its disables; no allowlist. `tests/scripts/mutation-shards-complete.test.ts` fails for a `src/` module that no shard's `mutate` covers and `NON_SHARDED_SRC` (`scripts/mutation-shards.mjs`) does not name with its reason. Today that is `index.ts` and `errors.ts`; every money or liveness module is in a shard already. No change to the stores' behaviour.
+- **`RedisExecutionLeaseRepository` implements `requestCancel(tree)`** (agbossjs/agboss#909): the core's
+  lease contract gained the method for the cancel fence. Redis keeps no fenced-effect or outbound-call
+  stores (those are the application's other stores), so the method resolves and writes nothing; the
+  fence is the fencing stores' (PostgreSQL, MongoDB, SQLite). Nothing to migrate.
+- **Changelog entries are fragments** (agbossjs/agboss#981): a PR adds `changes/<issue>-<slug>.md`
+  instead of editing `CHANGELOG.md`, and `scripts/changelog-assemble.mjs` folds them into the release
+  section (`changes/README.md`). CI fails a PR that edits `CHANGELOG.md` unless its branch is
+  `release/*`. Nothing for an application using the package.
+- **The invariant behind the unknown-outcome whitelist is enforced** (agbossjs/agboss#1017, agbossjs/redis#44): a refusal word (`BUSY`, `READONLY`, …) without the server's `@user_script` suffix is read as "refused before the script ran", so no script of the stores may return an error reply of its own that starts with one. The rule is written at `RedisScript`, and a guard test scans the sources of `src/stores` and fails on such a reply, or on one whose text is not a literal. No change to the stores' behaviour.
+- **Pinned on the core of agbossjs/agboss#941, #942, #1099, #1115, #1117 and #1131**
+  (agbossjs/agboss#1064): the whole conformance suite and the fault scenarios pass on the Redis stores.
+  Redis keeps no pause store and no fencing store, so the pause contract (the deadline compare-and-set,
+  the keyset scans, `renewNotice`) has nothing to change here. The tree's cancel mark goes to the durable
+  store under `EXECUTION_ID_STORE` (see agbossjs/agboss#1152). No migration.
+- **`RedisExecutionLeaseRepository.requestCancel` and `isCancelRequested` go to the durable lease store
+  under `EXECUTION_ID_STORE`** (agbossjs/agboss#1152, #1117, #909): the tree's cancel mark is permanent
+  and lives on its lease row there (PostgreSQL, MongoDB), as the kept execution ids do — nothing of it
+  is kept in Redis as an authority (the cluster lease store of #1321e pushes a cache of the marks after the row), so a flushed, restored or failed-over Redis loses no cancel, and the sweep reads
+  the mark from the store that holds it. The constructor refuses a store under `EXECUTION_ID_STORE` that
+  keeps ids only (it names the missing method). Replaces the no-op `requestCancel` of #909. No
+  migration.
+- **The constructor of `RedisExecutionLeaseRepository` no longer checks at assembly that the store under `EXECUTION_ID_STORE` has `requestCancel` and `isCancelRequested`** (agbossjs/agboss#1198): the core's `ExecutionIdStore` now carries both, so a store without them does not compile. Pinned to a core that has the change. No migration.
+- **The package meets the core's quality bar** (agbossjs/agboss#1213): the money-path modules — the lease and its scripts, the child queue and its watch, the rate limits, the start checks — are mutation-tested with Stryker at 100 % killed or justified (`MUTATION_SHARD=<shard> npm run test:mutation`; CI runs each shard incrementally, a nightly run cold); `npm run check:static` is the cheap half of the gate (the root allowlist, knip, the docs' ts blocks compiled against the build, lint, types, the API report); the lint forbids `@agboss/core/internal`, the core's testing entries in `src/`, a faked interrupt and a synchronous child process in a test; the vendored `check-real-time` and `check-installs` are the core's current ones. No change to the stores' behaviour.
+- **`engines.node` is `>=22.16.0`** (agbossjs/agboss#1226), as `@agboss/core`'s is: `node:sqlite` of Node 22.13 to 22.15 has no FTS5, which the core's `SqliteFtsConnector` needs.
+- **Pinned on core `main` 3c1a88f9d (P6b, `Date`s in the pause store contract)** (agbossjs/agboss#1307): Redis keeps no pause store, no pause record, no notice and no answer log — only leases, the child queue and rate limits — so there is nothing to port of the pause contract. The times the stores take are checked as the P6b rule says: `RedisRateLimitRepository.pauseUntil` (the end of a provider pause) and `RedisChildExecutionQueueRepository.saveIfAbsent` (`queuedAt`, `claimedAt`) refuse an Invalid Date with `StoreError.UnreadableRecord` naming the field, before anything is sent (it would reach a script as `NaN` and be kept as a row nobody can read). `pausedUntil` reads a stored value that is no whole number of milliseconds as `StoreError.UnreadableRecord` (field `until`, never the value) instead of "not paused" (a payment chain would have gone on past a pause it could not read); a missing key is still not paused. Times stay millisecond numbers in the keys and rows, never text, so no `toISOString` spelling is involved. No migration.
+- **A Stryker Timeout of the clock that is not listed is run again alone before it fails a mutation job** (agbossjs/agboss#1367, agbossjs/mongodb#103): which static mutants end as Timeouts moves from run to run on a loaded CI runner, so a list only hides it. `scripts/stryker-timeouts.mjs --rerun` (wired into `ci.yml` and `mutation-nightly.yml` for every shard) runs each such mutant again in a fresh Stryker process (`--concurrency 1 --force --mutate <file>:<lines>`, the shard's own config and servers, a 10 min `timeoutMS`, its own report, incremental file and temp dir): Killed is told and passes; Survived, a second Timeout of the clock, an error or a mutant the rerun does not find fails, unless the mutant is listed. A listed mutant is not rerun and keeps its rules (a Survived one, a stale entry, fails); more than 10 unlisted Timeouts of the clock is no flake and fails without a rerun. The script and its helper `scripts/stryker-rerun.mjs` are the core's, byte for byte. Test-only and CI changes; no product behaviour changes; no migration.
+- **A Stryker Timeout in a mutation shard is a hang, not a hidden survivor** (agbossjs/agboss#1367, agbossjs/mongodb#103): Stryker's limit for one mutant is 1.5 x the net time of the tests that cover it + `timeoutMS` (20 s), and the net time leaves out hooks and setup, so a mutant no test kills could not finish within it, read as a Timeout, and counted as killed. Each shard of `scripts/mutation-shards.mjs` now has its own `timeoutMS` (120 s at least) beside a `timeoutFactor` of 3, so the limit is 3 x the shard's whole run, and `scripts/stryker-timeouts.mjs` (the core's, as it is) fails a shard's job in `ci.yml` and `mutation-nightly.yml` on any Timeout the time limit ended, and on any RuntimeError or CompileError, that is not in `scripts/stryker-proven-hangs.json` (shard, file, mutator, replacement, an anchor, kind, reason), or on an entry that matches no mutant of its shard; a Timeout of Stryker's hit limit (a loop that does not end) is counted, not listed. The `queue-and-limits` shard no longer sets `testNamePattern`, which vitest keeps as an override of the pattern Stryker sets for each mutant, so every mutant ran every test of the shard: `tests/contracts/mutation-contracts.ts` leaves the lease contract and the explorer out by the shard. The heartbeat reads its abort signal through `hasEnded(signal)` in the loop, so Stryker counts the hits of a mutant of it (a closure made before the loop was evaluated once and the loop spun until the clock's limit). Test-only and CI changes; no behaviour changes; no migration.
 
 ### Fixed
 
@@ -105,3 +150,20 @@ problems })`); `RedisConnection.subscriber()` is `@internal`.
   `RedisConnection`'s `onDestroy` closes in order and destroys the socket after a 1 s grace on the
   `Clock` (a command in flight rejects, nothing rejects unhandled later); so does the queue watch's
   subscriber.
+- **The child queue's subscription notices a connection that dies silently** (agbossjs/agboss#789)
+  — a half-open TCP connection (a NAT or a load balancer that lost its state: no FIN, no RST) no
+  longer stops the wake-ups of #777 with no sign. The watch pings its subscriber (`PING`, plus the
+  TCP keepalive node-redis keeps) and, when the answer does not come within
+  `redisWatchLivenessSeconds` (default 10 s, at least 2:
+  `RedisConnectionSettings.watchLivenessSeconds`), logs `child-queue.watch-connection-lost` at
+  `warn`, subscribes on a new connection and wakes the claimers once. Every timer is on the
+  `Clock`. `RedisChildExecutionQueueRepository` takes the `Logger` as its fourth dependency.
+- **`RedisConnection` implements the core's `OnAbandon`** (agbossjs/agboss#954, #1432): when the stop's end passes with the connection's `onDestroy` still running (a quiet server never answered the `QUIT` and the sweep or workers used up the shutdown timeout), the core gives that hook up and calls `onAbandon()` once, synchronously: it hands out no more subscribers and destroys the main client's socket and every subscriber's at once, so `close()` returns with no socket open. It never throws. Pinned on core `main` bd7f59689. No migration.
+- **An instance's stop against a quiet Redis leaves no socket open** (agbossjs/agboss#954) — the child queue's subscriber, still connecting or owned by a worker the stop gave up on, kept its socket: `RedisConnection.onDestroy` now destroys every subscriber it handed out, a client is destroyed whatever its `isOpen`, and once the stop began no new subscriber is handed out (a late resubscribe of an abandoned watch opens nothing).
+- **The tests' Redis URLs are pinned to the address that answers** (agbossjs/agboss#989): with
+  `localhost:<port>` and a server published on `127.0.0.1` only, a client's attempt on `::1` could be
+  given that port as its own source and connect to itself (on PostgreSQL that hung a gate for 17
+  minutes). Test setup only; the package is unchanged.
+- **A Redis write whose answer was lost is of unknown outcome** (agbossjs/agboss#1017): a write that fails after it was sent — a script, or the rate limits' direct `ZREM` and `DEL` — now rejects with `StoreOutcomeUnknownError` (`source: Transport`, the driver's error as `cause`) instead of an ordinary store error, so a leased tree is handed over and the next holder reconciles instead of failing the step and undoing an order whose write was applied. The rule is a whitelist: only an error that proves the command never ran (the client's never-sent classes, a connect error, a refusal before the script ran) is rethrown as it is; a socket, TLS, stream or timeout error, `OOM` and any error raised inside a script are unknown. A read keeps the driver's error. The table is in the README.
+- **A settings object's `watchLivenessSeconds` is checked** (agbossjs/agboss#1029) — `new RedisConnection({ url, watchLivenessSeconds: 0 | 1 | -1 | 2.5 | NaN })` is refused with a `RedisSettingsError` naming the field (a whole number of at least 2), as `redisWatchLivenessSeconds` is in the environment; before, `0` made the watch fail later with a misleading message and `1` pinged every 0.5 s.
+- **The release changelog fold handles a BOM, lone-CR line endings and a failed run** (agbossjs/agboss#1118): a UTF-8 BOM before the version heading or CR-only line endings made `changelog-assemble` miss the section and write a second one (even for a released version); the file is now parsed as LF and written back in its own form, the written file is verified before it replaces CHANGELOG.md (a failed run leaves it byte-identical and keeps the fragments), a bullet with trailing spaces is not written twice, and the release checklist's static chain check also sees `a&&b` and `a &&\` and each block's first line.
