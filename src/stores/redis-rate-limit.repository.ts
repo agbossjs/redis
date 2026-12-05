@@ -4,6 +4,7 @@ import {
   Clock,
   Injectable,
   RateLimitRepository,
+  type DataMap,
   type RateLimitLease,
   type StoreDescriptor,
 } from "@agboss/core";
@@ -13,6 +14,7 @@ import { z } from "zod";
 import { RedisConnection } from "../connection/redis-connection.js";
 import { writing } from "../connection/outcome.js";
 import { keyOf, runScript, type RedisScript } from "../connection/scripts.js";
+import { REDIS_RATE_LIMIT_DATA_MAP } from "./redis-data-maps.js";
 import { ADD_TO_WINDOW, PAUSE, RENEW_SLOT, TAKE_SLOT } from "./rate-limits/rate-limit-scripts.js";
 
 /** How long a key outlives the last thing in it that can matter (a slot's or a pause's end). */
@@ -28,10 +30,13 @@ const Total = z.string().transform(Number).pipe(z.number());
  * `Clock`'s (the contract; the core's A10: slots are not money). Each key expires an hour after
  * the last thing in it can matter. On any backend beside the leases (#526).
  */
-@Injectable({ deps: [RedisConnection, Clock, ApplicationContext] })
+@Injectable({ deps: [RedisConnection, Clock, ApplicationContext], effect: "writes-db" })
 export class RedisRateLimitRepository extends RateLimitRepository {
   /** Its own backend: the store a `@ClusterStorage` of `RedisDriver` is made of (agbossjs/agboss#1321, #1324). */
   static readonly store: StoreDescriptor = { backend: "redis" };
+
+  /** What the keys keep of a person (#1470, ADR-0037): ids, counts, amounts and times; no content, nothing to erase. */
+  static readonly dataMap: DataMap = REDIS_RATE_LIMIT_DATA_MAP;
 
   constructor(
     private readonly connection: RedisConnection,

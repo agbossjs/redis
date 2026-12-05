@@ -10,12 +10,8 @@ import { seconds } from "@agboss/core/units";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import type { RedisConnection } from "../../src/index.js";
 import { RedisExecutionLeaseRepository } from "../../src/index.js";
-import {
-  leaseKeyOf,
-  marksChannelOf,
-  marksKeyOf,
-  RedisClusterCoordinator,
-} from "../../src/stores/leases/redis-cluster-coordinator.js";
+import { leaseKeyOf, marksChannelOf, marksKeyOf } from "../../src/stores/leases/lease-keys.js";
+import { RedisClusterCoordinator } from "../../src/stores/leases/redis-cluster-coordinator.js";
 import { TestApplicationContext } from "../support/application-context.js";
 import { connectionOf, testKeySpace } from "../support/redis-store.js";
 import { DURABLE_URL } from "../support/server.js";

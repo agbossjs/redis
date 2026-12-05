@@ -5,12 +5,15 @@ import {
   StoreClock,
   type ExecutionIdentity,
   type ExecutionIdStore,
+  type DataMap,
   type StoreDescriptor,
 } from "@agboss/core";
 import { ClusterExecutionLeaseRepository } from "@agboss/core/stores";
 import { RedisLeaseKeyConflictError } from "../errors.js";
 import { RedisConnection } from "../connection/redis-connection.js";
-import { RedisClusterCoordinator, leaseKeyOf } from "./leases/redis-cluster-coordinator.js";
+import { leaseKeyOf } from "./leases/lease-keys.js";
+import { REDIS_LEASE_DATA_MAP } from "./redis-data-maps.js";
+import { RedisClusterCoordinator } from "./leases/redis-cluster-coordinator.js";
 
 /**
  * The execution lease store on Redis for a `@ClusterStorage` (agbossjs/agboss#693, #1321e, D6): a
@@ -44,10 +47,18 @@ import { RedisClusterCoordinator, leaseKeyOf } from "./leases/redis-cluster-coor
  * @ClusterStorage({ driver: RedisDriver({ url: secret("REDIS_URL") }) })
  * ```
  */
-@Injectable({ deps: [RedisConnection, StoreClock, ApplicationContext, EXECUTION_ID_STORE] })
+@Injectable({
+  deps: [RedisConnection, StoreClock, ApplicationContext, EXECUTION_ID_STORE],
+  effect: "writes-db",
+})
 export class RedisExecutionLeaseRepository extends ClusterExecutionLeaseRepository {
   /** Its own backend: no fencing store of another one may be listed beside it (#526). */
   static override readonly store: StoreDescriptor = { backend: "redis" };
+
+  /** What Redis keeps of a person (#1470, ADR-0037): the lease keys and the cache of the marks, not the database rows of `ClusterExecutionLeaseRepository.dataMap`. */
+  static override readonly dataMap: DataMap = REDIS_LEASE_DATA_MAP;
+
+  readonly #marks: RedisClusterCoordinator;
 
   constructor(
     private readonly connection: RedisConnection,
@@ -55,7 +66,24 @@ export class RedisExecutionLeaseRepository extends ClusterExecutionLeaseReposito
     applicationContext: ApplicationContext,
     executionIds: ExecutionIdStore,
   ) {
-    super(new RedisClusterCoordinator(connection, clock, applicationContext), executionIds);
+    const marks = new RedisClusterCoordinator(connection, clock, applicationContext);
+    super(marks, executionIds);
+    this.#marks = marks;
+  }
+
+  /**
+   * An erased tree, DB first (#1471, decisions 25 & 46): the database's `agboss_tree_fences.erased_at` is committed
+   * first, and only then the permanent flag `e` is set in the cached marks (the cached reason dropped), which the child
+   * queue's save and the marks' push read. The flag is set whatever the database answers — a retry after a crash
+   * between the two finds `erased_at` already set and still sets it — and a failure here rejects the call, so the
+   * erasure is not reported done and runs again.
+   */
+  override async markErased(
+    tree: Parameters<ClusterExecutionLeaseRepository["markErased"]>[0],
+  ): Promise<boolean> {
+    const marked = await super.markErased(tree);
+    await this.#marks.markErased(tree);
+    return marked;
   }
 
   /** Kept by the database under `EXECUTION_ID_STORE`, never in Redis (#527, #891). */

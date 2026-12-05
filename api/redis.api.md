@@ -6,6 +6,7 @@
 
 import { AGBossError } from '@agboss/core';
 import { ApplicationContext } from '@agboss/core';
+import { ChildClaimEligibility } from '@agboss/core';
 import { ChildExecutionEnd } from '@agboss/core';
 import { ChildExecutionQueueCounts } from '@agboss/core';
 import { ChildExecutionQueueRepository } from '@agboss/core';
@@ -13,8 +14,10 @@ import { ChildExecutionQueueWatch } from '@agboss/core';
 import { Clock } from '@agboss/core';
 import { ClusterDriver } from '@agboss/core/stores';
 import { ClusterExecutionLeaseRepository } from '@agboss/core/stores';
+import { DataMap } from '@agboss/core';
 import { DriverTimeouts } from '@agboss/core/stores';
 import type { EnvRef } from '@agboss/core';
+import { ErasureTarget } from '@agboss/core';
 import { ExecutionIdentity } from '@agboss/core';
 import { ExecutionIdStore } from '@agboss/core';
 import { Logger } from '@agboss/core';
@@ -29,6 +32,7 @@ import { ResolvedSettings } from '@agboss/core/stores';
 import type { SecretRef } from '@agboss/core';
 import { StoreClock } from '@agboss/core';
 import { StoreDescriptor } from '@agboss/core';
+import { StoreErasure } from '@agboss/core';
 
 // @public
 export const DEFAULT_KEY_PREFIX = "agboss:";
@@ -43,19 +47,21 @@ export const REDIS_COORDINATION_STORES: readonly [typeof RedisExecutionLeaseRepo
 export class RedisChildExecutionQueueRepository extends ChildExecutionQueueRepository {
     constructor(connection: RedisConnection, clock: Clock, applicationContext: ApplicationContext, logger: Logger);
     // (undocumented)
-    claimFirstByStatusQueuedOrderByDepthDesc(): Promise<QueuedChildExecution | undefined>;
+    claimFirstByStatusQueuedOrderByDepthDesc(eligibility?: ChildClaimEligibility): Promise<QueuedChildExecution | undefined>;
     // (undocumented)
-    claimIsolatedWorkerByTenantIdAndExecutionId(tenantId: string, executionId: string): Promise<QueuedChildExecution | undefined>;
+    claimIsolatedWorkerByTenantIdAndExecutionId(tenantId: string, executionId: string, eligibility?: ChildClaimEligibility): Promise<QueuedChildExecution | undefined>;
     // (undocumented)
     completeByTenantIdAndExecutionId(tenantId: string, executionId: string, end: ChildExecutionEnd): Promise<boolean>;
     // (undocumented)
     countByStatus(): Promise<ChildExecutionQueueCounts>;
+    static readonly dataMap: DataMap;
     // (undocumented)
     deleteAllByTenantIdAndRootExecutionId(tenantId: string, rootExecutionId: string): Promise<void>;
+    eraseData(target: ErasureTarget): Promise<StoreErasure>;
     // (undocumented)
     findByTenantIdAndExecutionId(tenantId: string, executionId: string): Promise<QueuedChildExecution | undefined>;
     // (undocumented)
-    findQueuedIsolatedWorkerChildren(limit: number): Promise<readonly QueuedChildExecution[]>;
+    findQueuedIsolatedWorkerChildren(limit: number, eligibility?: ChildClaimEligibility): Promise<readonly QueuedChildExecution[]>;
     // (undocumented)
     ping(): Promise<void>;
     // (undocumented)
@@ -161,6 +167,8 @@ export enum RedisDurabilityOptOut {
 export class RedisExecutionLeaseRepository extends ClusterExecutionLeaseRepository {
     constructor(connection: RedisConnection, clock: StoreClock, applicationContext: ApplicationContext, executionIds: ExecutionIdStore);
     claimExecutionId(identity: ExecutionIdentity): Promise<boolean>;
+    static readonly dataMap: DataMap;
+    markErased(tree: Parameters<ClusterExecutionLeaseRepository["markErased"]>[0]): Promise<boolean>;
     static readonly store: StoreDescriptor;
 }
 
@@ -205,6 +213,7 @@ export class RedisRateLimitRepository extends RateLimitRepository {
     addToWindow(key: string, amount: number, window: Milliseconds, limit?: number): Promise<number | undefined>;
     // (undocumented)
     clearWindow(key: string): Promise<void>;
+    static readonly dataMap: DataMap;
     // (undocumented)
     pausedUntil(key: string): Promise<Date | undefined>;
     // (undocumented)

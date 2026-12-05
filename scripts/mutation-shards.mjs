@@ -40,11 +40,11 @@ export const SHARDS = {
       "tests/contracts/{store-conformance,cluster-lease}.test.ts",
       "tests/connection/{scripts,outcome,script-replies}.test.ts",
       "tests/stores/cluster-coordinator.test.ts",
-      "tests/integration/{stores,stored-layout,lease-key-conflict,cancel-mark-durable,cluster-lease,outcome}.integration.test.ts",
+      "tests/integration/{stores,stored-layout,lease-key-conflict,cancel-mark-durable,cluster-lease,outcome,erasure}.integration.test.ts",
     ],
   },
-  // the child queue (its saves, claims and the watch that wakes a waiter: agbossjs/agboss#777,
-  // #789, #1029) and the rate limits' windows; their direct writes and the depth script's read
+  // the child queue (its saves, claims — by build, #1465 — its erasure and the watch that wakes a waiter: agbossjs/agboss#777,
+  // #789, #1029), the data maps of the three stores (#1470) and the rate limits' windows; their direct writes and the depth script's read
   // against the outcome whitelist (#1017)
   "queue-and-limits": {
     timeoutMS: 120_000,
@@ -54,12 +54,13 @@ export const SHARDS = {
       "src/stores/redis-rate-limit.repository.ts",
       "src/stores/rate-limits/rate-limit-scripts.ts",
       "src/stores/coordination-stores.ts",
+      "src/stores/redis-data-maps.ts",
     ],
     tests: [
       "tests/contracts/store-conformance.test.ts",
       "tests/connection/{watch-liveness-settings,driver}.test.ts",
-      "tests/stores/{queue-watch,queue-watch-liveness,child-queue-placement,instants-refused}.test.ts",
-      "tests/integration/{stores,stored-layout,queue-watch,queue-watch-silent-death,outcome}.integration.test.ts",
+      "tests/stores/{queue-watch,queue-watch-liveness,child-queue-placement,child-queue-build,queue-eligibility,data-maps,instants-refused}.test.ts",
+      "tests/integration/{stores,stored-layout,queue-watch,queue-watch-silent-death,outcome,queue-build,erasure}.integration.test.ts",
     ],
   },
   // the start checks that refuse a server which may lose an acknowledged write (durability,

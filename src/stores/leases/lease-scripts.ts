@@ -121,8 +121,13 @@ return floor
  * never back; the fence `f` is the highest token seen. The pause `p` / `r` (mode, reason) is the
  * one mark the database lifts (`unpause`), so a push that names none clears it — a lagging cache
  * of it is repaired by the next push, which a repeat of the command makes — and a push that names
- * one escalates the mode while it is paused. ARGV: the cancel `1` / `0`, the stop mode (empty: none),
- * the pause mode (empty: none), its reason, the fence (empty: none), the channel, the message.
+ * one escalates the mode while it is paused. The framework's hold (#1458: `ho` epoch, `hr` reason,
+ * `hb` build, `ha` raised at, `hl` lift latched at) is cached the same way: a push that names one
+ * with an epoch below the cached one is ignored, a push that names none clears it. **An erased tree
+ * (`e` = `1`, `ERASE_MARKS`) never gets a reason again** (#1471, decisions 25 & 46): the pause's mode is
+ * cached, its free text is not, so a worker thawed after the erasure cannot bring it back. ARGV: the
+ * cancel `1` / `0`, the stop mode (empty: none), the pause mode (empty: none), its reason, the fence
+ * (empty: none), the channel, the message, then the hold's five fields (all empty: none).
  */
 export const PUBLISH_MARKS = new RedisScript(`
 local function rank(mode)
@@ -144,8 +149,34 @@ else
   local held = redis.call('HGET', KEYS[1], 'p') or ''
   local mode = ARGV[3]
   if rank(held) > rank(mode) then mode = held end
-  redis.call('HSET', KEYS[1], 'p', mode, 'r', ARGV[4])
+  redis.call('HSET', KEYS[1], 'p', mode)
+  if redis.call('HGET', KEYS[1], 'e') == '1' then
+    redis.call('HDEL', KEYS[1], 'r')
+  else
+    redis.call('HSET', KEYS[1], 'r', ARGV[4])
+  end
+end
+if ARGV[8] == '' then
+  redis.call('HDEL', KEYS[1], 'ho', 'hr', 'hb', 'ha', 'hl')
+else
+  local epoch = redis.call('HGET', KEYS[1], 'ho')
+  if epoch == false or tonumber(ARGV[8]) >= tonumber(epoch) then
+    redis.call('HSET', KEYS[1], 'ho', ARGV[8], 'hr', ARGV[9], 'ha', ARGV[11])
+    if ARGV[10] == '' then redis.call('HDEL', KEYS[1], 'hb') else redis.call('HSET', KEYS[1], 'hb', ARGV[10]) end
+    if ARGV[12] == '' then redis.call('HDEL', KEYS[1], 'hl') else redis.call('HSET', KEYS[1], 'hl', ARGV[12]) end
+  end
 end
 redis.call('PUBLISH', ARGV[6], ARGV[7])
+return 1
+`);
+
+/**
+ * `markErased` (#1471, decisions 25 & 46): the tree's permanent erasure flag `e` = `1` in the marks hash `KEYS[1]`, and its
+ * cached free-text reason `r` dropped, in one step. Run only after the database committed `agboss_tree_fences.erased_at`. The
+ * flag is never cleared (a repeat sets it again); `PUBLISH_MARKS` and the child queue's `SAVE` read it.
+ */
+export const ERASE_MARKS = new RedisScript(`
+redis.call('HSET', KEYS[1], 'e', '1')
+redis.call('HDEL', KEYS[1], 'r')
 return 1
 `);

@@ -115,7 +115,7 @@ describe("a queued child's placement on Redis", () => {
     expect(calls[0]).toEqual({
       script: QUEUED_ISOLATED.sha,
       keys: [`${PREFIX}children-queued-isolated`],
-      args: [`${PREFIX}child:`, "3"],
+      args: [`${PREFIX}child:`, "3", "0"],
     });
   });
 
@@ -132,7 +132,7 @@ describe("a queued child's placement on Redis", () => {
     expect(claimed).toMatchObject({ instanceId: "instance-1", status: "running" });
     expect(refused).toBeUndefined();
     expect(calls[0]?.script).toBe(CLAIM_ISOLATED.sha);
-    expect(calls[0]?.args).toEqual(["instance-1", "5000"]);
+    expect(calls[0]?.args).toEqual(["instance-1", "5000", "0"]);
     expect(calls[0]?.keys).toEqual([
       `${PREFIX}child:${JSON.stringify(["default", "child-1"])}`,
       `${PREFIX}children-queued-isolated`,

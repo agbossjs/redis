@@ -13,7 +13,7 @@ import {
 import { settingsOfResolved } from "../../src/connection/driver-settings.js";
 import type { NodeRedisClient } from "../../src/connection/redis-client.js";
 import { queueKeysOf } from "../../src/stores/queue/queue-rows.js";
-import { leaseKeyOf } from "../../src/stores/leases/redis-cluster-coordinator.js";
+import { leaseKeyOf } from "../../src/stores/leases/lease-keys.js";
 import { revealing } from "../support/application-context.js";
 
 /**
