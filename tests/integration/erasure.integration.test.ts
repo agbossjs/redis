@@ -158,7 +158,9 @@ describe.skipIf(DURABLE_URL === "")("the data map and the erasure on the real se
     const s = await stores();
     await erase(s, tenant("t-s"), ["root-1"]);
 
-    expect(await s.queue.saveIfAbsent(child("t-s", "root-1", "late"))).toBe(false);
+    await expect(s.queue.saveIfAbsent(child("t-s", "root-1", "late"))).rejects.toMatchObject({
+      code: "execution.erased",
+    });
     expect(await s.queue.findByTenantIdAndExecutionId("t-s", "late")).toBeUndefined();
     expect(await s.queue.saveIfAbsent(child("t-s", "root-2", "other-tree"))).toBe(true);
     expect(await s.queue.saveIfAbsent(child("t-s2", "root-1", "other-tenant"))).toBe(true);
@@ -174,7 +176,9 @@ describe.skipIf(DURABLE_URL === "")("the data map and the erasure on the real se
     });
     await erase(s, tenant("t-r"), ["root-1"]);
 
-    expect(await s.queue.saveIfAbsent(child("t-r", "root-1", "c-1"))).toBe(false);
+    await expect(s.queue.saveIfAbsent(child("t-r", "root-1", "c-1"))).rejects.toMatchObject({
+      code: "execution.erased",
+    });
   });
 
   it("a worker thawed after the erasure cannot bring the reason back: the pause's mode is cached, its text is not", async () => {

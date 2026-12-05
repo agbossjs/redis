@@ -36,7 +36,7 @@ import {
   savedTimesOf,
   type QueueKeys,
 } from "./queue/queue-rows.js";
-import { eligibilityArgumentsOf } from "./queue/queue-eligibility.js";
+import { ERASED, eligibilityArgumentsOf, erasedWriteOf } from "./queue/queue-eligibility.js";
 import { LivenessWatch } from "./queue/queue-watch-liveness.js";
 import { deletedTree, erasedRows } from "./queue/queue-erasure.js";
 import { REDIS_CHILD_QUEUE_DATA_MAP } from "./redis-data-maps.js";
@@ -94,6 +94,7 @@ export class RedisChildExecutionQueueRepository extends ChildExecutionQueueRepos
         ...Object.entries(fields).flat(),
       ],
     );
+    if (saved === ERASED) throw erasedWriteOf(child);
     return saved === 1;
   }
 

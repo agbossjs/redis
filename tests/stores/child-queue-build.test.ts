@@ -1,5 +1,6 @@
 import {
   ErasureKind,
+  ExecutionError,
   ExecutionRecordStatus,
   type ErasureScope,
   type QueuedChildExecution,
@@ -180,7 +181,23 @@ describe("the erasure of a tenant's, an owner's or a thread's queue rows on Redi
     expect(calls[0]?.keys[6]).toBe(`${PREFIX}lease-marks:["t-9","root-9"]`);
   });
 
-  it("a save the script refuses is not saved: false, the answer of a child that is already there", async () => {
+  it("a save into an erased tree throws ExecutionError.Erased, never false (false is a child already there)", async () => {
+    const { store } = scripted(() => -1);
+
+    await expect(store.saveIfAbsent(childOf())).rejects.toBeInstanceOf(ExecutionError.Erased);
+    await expect(store.saveIfAbsent(childOf())).rejects.toMatchObject({
+      code: "execution.erased",
+      effect: "saveQueuedChild",
+    });
+  });
+
+  it("a fresh child is saved: true", async () => {
+    const { store } = scripted(() => 1);
+
+    expect(await store.saveIfAbsent(childOf())).toBe(true);
+  });
+
+  it("a child that is already there is false, not an error", async () => {
     const { store } = scripted(() => 0);
 
     expect(await store.saveIfAbsent(childOf())).toBe(false);

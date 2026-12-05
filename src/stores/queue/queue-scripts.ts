@@ -35,13 +35,13 @@ end
  * time, the running, the other queue, the tree's cached marks; ARGV the row id, the queue member, −depth, the claim a
  * requeue names (`claimedAt` ms; empty, which no stored claim equals: none), the wake-up channel, then the fields as name/value
  * pairs. Saved when the child is new, paused (resumed), or running under exactly that claim (its
- * worker lost its lease); 1 when saved. A save publishes on the channel (agbossjs/agboss#777):
+ * worker lost its lease); 1 when saved, 0 when the child is already there and may not be saved again. A save publishes on the channel (agbossjs/agboss#777):
  * inside the script, so the message goes out once the row is written, and only then. A requeue replaces the whole row, so it
  * writes the build's four fields from the new one (#1465). **A tree whose marks say it is erased (`e` = `1`, #1471, decisions
- * 25 & 46) takes no child**: 0, nothing written.
+ * 25 & 46) takes no child**: -1, nothing written (never 0, which is "already there").
  */
 export const SAVE = new RedisScript(`
-if redis.call('HGET', KEYS[7], 'e') == '1' then return 0 end
+if redis.call('HGET', KEYS[7], 'e') == '1' then return -1 end
 local status = redis.call('HGET', KEYS[1], 'status')
 if status then
   local claim = redis.call('HGET', KEYS[1], 'claimedAt')

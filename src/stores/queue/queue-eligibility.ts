@@ -1,5 +1,5 @@
 import type { ChildClaimEligibility, QueuedChildExecution } from "@agboss/core";
-import { StoreError } from "@agboss/core/stores";
+import { erasedFencedOf, StoreError } from "@agboss/core/stores";
 
 /** What a claim of the child queue sends the server of the claimer's build, and what a save writes of the child's (#1465, ADR-0043). */
 
@@ -32,3 +32,17 @@ function assertRank(rank: number, record: string): void {
   if (!Number.isSafeInteger(rank) || rank < 0)
     throw new StoreError.UnreadableRecord({ record, fields: "buildSequence" });
 }
+
+/** What `SAVE` answers for a child of an erased tree: never `0`, which a caller reads as "already there" (#1471, decision 25). */
+export const ERASED = -1;
+
+/** The refusal of a save into an erased tree: `ExecutionError.Erased`, as the core's queues give it (writer `saveQueuedChild`). */
+export const erasedWriteOf = (child: QueuedChildExecution): ReturnType<typeof erasedFencedOf> =>
+  erasedFencedOf({
+    scopeKey: "write",
+    tenantId: child.tenantId,
+    leaseExecutionId: child.rootExecutionId,
+    rootExecutionId: child.rootExecutionId,
+    token: 0,
+    name: "saveQueuedChild",
+  });
