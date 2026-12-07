@@ -1,5 +1,5 @@
 import type { RawRow } from "@agboss/core/testing/contracts";
-import type { ErasureTarget } from "@agboss/core/testing/contracts";
+import type { ErasureContractTarget } from "@agboss/core/testing/contracts";
 import type { RedisConnection } from "../../src/index.js";
 import { RedisChildExecutionQueueRepository } from "../../src/index.js";
 import { RecordingLogger } from "./recording-logger.js";
@@ -43,7 +43,7 @@ async function rawRowsOf(connection: RedisConnection): Promise<readonly RawRow[]
  * lease store beside the database's (the core's SQLite) it mirrors into; the fencing contracts are not here. Needs a durable
  * server with no eviction: under `RedisDurabilityOptOut` the flag `e` is outside the guarantee (decision 46).
  */
-export const redisErasure = (space: TestKeySpace): ErasureTarget => ({
+export const redisErasure = (space: TestKeySpace): ErasureContractTarget => ({
   name: "Redis",
   reset: () => space.reset(),
   world: async (seam) => {
