@@ -12,7 +12,7 @@ import {
   type QueuedChildExecution,
 } from "@agboss/core";
 import { VirtualClock } from "@agboss/core/testing";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { RedisChildExecutionQueueRepository } from "../../src/index.js";
 import { keyOf } from "../../src/connection/scripts.js";
 import { RecordingLogger } from "../support/recording-logger.js";
@@ -41,6 +41,10 @@ const allow = (
 
 describe.skipIf(DURABLE_URL === "")("the child queue's claim by build on the real server", () => {
   const space = testKeySpace("queue-build");
+  // every case starts on an empty queue: a row an earlier case left queued is claimable by the next
+  beforeEach(async () => {
+    await space.reset();
+  });
   afterAll(async () => {
     await space.close();
   });

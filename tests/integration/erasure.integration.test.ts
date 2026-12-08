@@ -21,7 +21,7 @@ import {
 import { dataMapOf } from "@agboss/core/stores";
 import { seconds } from "@agboss/core/units";
 import { VirtualClock } from "@agboss/core/testing";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import {
   RedisChildExecutionQueueRepository,
   RedisExecutionLeaseRepository,
@@ -43,6 +43,10 @@ const treeOf = (tenantId: string, rootExecutionId: string) => ({ tenantId, rootE
 
 describe.skipIf(DURABLE_URL === "")("the data map and the erasure on the real server", () => {
   const space = testKeySpace("erasure");
+  // every case starts on an empty key space: a child an earlier case left queued is the next one's first claim
+  beforeEach(async () => {
+    await space.reset();
+  });
   afterAll(async () => {
     await space.close();
   });
@@ -65,8 +69,11 @@ describe.skipIf(DURABLE_URL === "")("the data map and the erasure on the real se
     };
   };
 
+  /** The id of a tree's child: unique in its tenant, as an execution id is (the row's key is the tenant and the id). */
+  const idOf = (root: string, id: string): string => `${root}-${id}`;
+
   const child = (tenantId: string, root: string, id: string): QueuedChildExecution => ({
-    ...{ tenantId, executionId: id, rootExecutionId: root, parentExecutionId: root },
+    ...{ tenantId, executionId: idOf(root, id), rootExecutionId: root, parentExecutionId: root },
     ...{ rootWorkflow: "flow", workflow: "child", depth: 2 },
     ...{ run: `{"canary":"run-${tenantId}-${root}-${id}"}`, queuedAt: new Date(0) },
     ...{ status: ExecutionRecordStatus.Queued },
@@ -118,7 +125,7 @@ describe.skipIf(DURABLE_URL === "")("the data map and the erasure on the real se
     const s = await stores();
     await s.queue.saveIfAbsent(child("t-f", "root-1", "c-1"));
     await s.queue.claimFirstByStatusQueuedOrderByDepthDesc();
-    await s.queue.completeByTenantIdAndExecutionId("t-f", "c-1", {
+    await s.queue.completeByTenantIdAndExecutionId("t-f", idOf("root-1", "c-1"), {
       status: ExecutionRecordStatus.Failed,
       failure: '{"canary":"failure-t-f"}',
     });
@@ -161,7 +168,9 @@ describe.skipIf(DURABLE_URL === "")("the data map and the erasure on the real se
     await expect(s.queue.saveIfAbsent(child("t-s", "root-1", "late"))).rejects.toMatchObject({
       code: "execution.erased",
     });
-    expect(await s.queue.findByTenantIdAndExecutionId("t-s", "late")).toBeUndefined();
+    expect(
+      await s.queue.findByTenantIdAndExecutionId("t-s", idOf("root-1", "late")),
+    ).toBeUndefined();
     expect(await s.queue.saveIfAbsent(child("t-s", "root-2", "other-tree"))).toBe(true);
     expect(await s.queue.saveIfAbsent(child("t-s2", "root-1", "other-tenant"))).toBe(true);
     expect((await s.queue.countByStatus()).queued).toBeGreaterThanOrEqual(2);
@@ -171,7 +180,7 @@ describe.skipIf(DURABLE_URL === "")("the data map and the erasure on the real se
     const s = await stores();
     await s.queue.saveIfAbsent(child("t-r", "root-1", "c-1"));
     await s.queue.claimFirstByStatusQueuedOrderByDepthDesc();
-    await s.queue.completeByTenantIdAndExecutionId("t-r", "c-1", {
+    await s.queue.completeByTenantIdAndExecutionId("t-r", idOf("root-1", "c-1"), {
       status: ExecutionRecordStatus.Paused,
     });
     await erase(s, tenant("t-r"), ["root-1"]);
@@ -307,8 +316,10 @@ describe.skipIf(DURABLE_URL === "")("the data map and the erasure on the real se
     expect([...declared.keys()].filter((kind) => !kinds.has(kind))).toEqual([]);
     for (const key of swept.filter((one) => one.type === "hash")) {
       const columns = Object.keys(declared.get(key.kind)?.columns ?? {});
+      // the amounts of a window are a hash from each entry (its member) to the amount: the fields are members, whatever their names
+      const fields = key.kind === "rate-limit-window-amounts" ? ["member"] : key.fields;
       expect(
-        key.fields.filter((field) => !columns.includes(field)),
+        fields.filter((field) => !columns.includes(field)),
         key.key,
       ).toEqual([]);
     }
