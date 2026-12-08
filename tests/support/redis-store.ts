@@ -41,16 +41,27 @@ export interface TestKeySpace {
  */
 export class SharedKeptIds extends SqliteExecutionLeaseRepository {
   readonly #folder: string;
+  readonly #followed: { current: Pick<StoreClock, "now"> };
 
   constructor() {
     const folder = mkdtempSync(join(tmpdir(), "agboss-redis-durable-"));
     const application = new TestApplicationContext("durable");
+    // the durable file stamps its rows (a hold's `heldAt`, an erasure job's runner lease) with the time of the case that
+    // uses it: the contracts age them with the case's clock (`follow`), the system's until a case says otherwise
+    const followed = { current: new StoreClock(StoreTimeSource.Test) as Pick<StoreClock, "now"> };
     super(
       new SqliteConnection({ kind: "sqlite", path: join(folder, "durable.sqlite") }),
-      new StoreClock(StoreTimeSource.Test),
+      new StoreClock(StoreTimeSource.Test, { now: () => followed.current.now() }),
       application,
     );
     this.#folder = folder;
+    this.#followed = followed;
+  }
+
+  /** From now on the file's time is `clock`'s: the case's virtual clock for a contract run, the system's for real time. */
+  follow(clock: StoreClock): void {
+    this.#followed.current =
+      clock.source === StoreTimeSource.Test ? clock : new StoreClock(StoreTimeSource.Test);
   }
 
   /** Closes the file and removes it. */
@@ -136,5 +147,12 @@ export const leasesOf = (
   space: TestKeySpace,
   connection: RedisConnection,
   seam: StoreInstanceContext,
-): ExecutionLeaseRepository =>
-  new RedisExecutionLeaseRepository(connection, seam.storeClock, seam.application, space.keptIds);
+): ExecutionLeaseRepository => {
+  space.keptIds.follow(seam.storeClock);
+  return new RedisExecutionLeaseRepository(
+    connection,
+    seam.storeClock,
+    seam.application,
+    space.keptIds,
+  );
+};
