@@ -1,7 +1,12 @@
-import { ExecutionRecordStatus, type QueuedChildExecution } from "@agboss/core";
+import { ExecutionError, ExecutionRecordStatus, type QueuedChildExecution } from "@agboss/core";
 import { StoreError } from "@agboss/core/stores";
 import { describe, expect, it } from "vitest";
-import { buildFieldsOf, eligibilityArgumentsOf } from "../../src/stores/queue/queue-eligibility.js";
+import {
+  buildFieldsOf,
+  eligibilityArgumentsOf,
+  ERASED,
+  erasedWriteOf,
+} from "../../src/stores/queue/queue-eligibility.js";
 
 /**
  * #1465 (ADR-0043) on Redis: what a claim sends the server of the claimer's build and what a save
@@ -46,11 +51,12 @@ describe("the eligibility a claim sends (#1465)", () => {
   );
 
   it("the refusal names the record and the field, never a value", () => {
-    expect.assertions(2);
+    expect.assertions(3);
     try {
       eligibilityArgumentsOf({ buildSequence: Number.NaN, entries: [] });
     } catch (error) {
       expect(String(error)).toContain("claim eligibility");
+      expect(String(error)).toContain("buildSequence");
       expect(String(error)).not.toContain("NaN");
     }
   });
@@ -84,4 +90,32 @@ describe("the build fields a save writes (#1465)", () => {
       );
     },
   );
+});
+
+describe("the refusals of a child a save cannot take (#1465, #1471)", () => {
+  it("a rank that is no whole number names the queued child and the field, never the value", () => {
+    expect.assertions(3);
+    try {
+      buildFieldsOf(child({ buildSequence: Number.NaN }));
+    } catch (error) {
+      expect(String(error)).toContain("queued child");
+      expect(String(error)).toContain("buildSequence");
+      expect(String(error)).not.toContain("NaN");
+    }
+  });
+
+  it("a save into an erased tree is refused as a write of its root: scope, tenant, root, never a business key", () => {
+    const refused = erasedWriteOf(child({ tenantId: "t-9", rootExecutionId: "root-9" }));
+
+    expect(ERASED).toBe(-1);
+    expect(refused).toBeInstanceOf(ExecutionError.Erased);
+    expect(refused).toMatchObject({
+      scopeKey: "write",
+      tenantId: "t-9",
+      leaseExecutionId: "root-9",
+      rootExecutionId: "root-9",
+      token: 0,
+      effect: "saveQueuedChild",
+    });
+  });
 });

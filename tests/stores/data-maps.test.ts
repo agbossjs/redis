@@ -97,4 +97,45 @@ describe("the data maps of the Redis stores (#1470)", () => {
     for (const name of ["ho", "hr", "hb", "ha", "hl", "e"])
       expect(columns?.[name]).toBe(DataKind.None);
   });
+
+  it("every collection lists its columns whole: no more, no fewer, each of its kind", () => {
+    const { None, Payload, Amount } = DataKind;
+    const columnsOf = (store: object): Record<string, Record<string, DataKind>> =>
+      Object.fromEntries(
+        Object.entries(dataMapOf(store)?.collections ?? {}).map(([name, found]) => [
+          name,
+          found.columns,
+        ]),
+      );
+    const none = (names: string): Record<string, DataKind> =>
+      Object.fromEntries(names.split(" ").map((name) => [name, None]));
+
+    expect(columnsOf(RedisExecutionLeaseRepository)).toStrictEqual({
+      lease: none("tenant_id root_execution_id h e x s y"),
+      "lease-marks": {
+        r: Payload,
+        ...none("tenant_id root_execution_id c s p f e ho hr hb ha hl"),
+      },
+    });
+    expect(columnsOf(RedisChildExecutionQueueRepository)).toStrictEqual({
+      child: {
+        run: Payload,
+        failure: Payload,
+        ...none(
+          "tenantId executionId rootExecutionId parentExecutionId rootWorkflow workflow depth status queuedAt instanceId claimedAt endedAt placement excludeInstanceId member buildId snapshotHash buildSequence entryKey",
+        ),
+      },
+      "children-of": none("tenant_id root_execution_id member"),
+      "children-queued": none("member score"),
+      "children-queued-isolated": none("member score"),
+      "children-queued-by-time": none("member score"),
+      "children-running": none("member"),
+    });
+    expect(columnsOf(RedisRateLimitRepository)).toStrictEqual({
+      "rate-limit-slots": none("member score"),
+      "rate-limit-window": none("member score"),
+      "rate-limit-window-amounts": { member: None, value: Amount },
+      "rate-limit-pause": none("value"),
+    });
+  });
 });
