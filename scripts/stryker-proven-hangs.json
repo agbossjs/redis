@@ -7,5 +7,32 @@
     "anchor": "this.sha = createHash(\"sha1\").update(source).digest(\"hex\");",
     "kind": "runtime-error",
     "reason": "StringLiteral -> \"\": the hash algorithm of the script digest is empty, so createHash throws ('Digest method not supported') while the test files of the shard load, outside any test, which Stryker counts as an error and not as a kill; the same in two cold runs (the nightly of 2026-11-20 and this one)"
+  },
+  {
+    "shard": "queue-and-limits",
+    "file": "src/stores/redis-data-maps.ts",
+    "mutator": "ArrowFunction",
+    "replacement": "() => undefined",
+    "anchor": "Object.values(DataKind).flatMap((kind) =>",
+    "kind": "runtime-error",
+    "reason": "ArrowFunction -> () => undefined: the flatMap callback that lists a collection's columns returns undefined, so Object.fromEntries throws ('Iterator value undefined is not an entry object') while the module builds its data maps, i.e. while every test file of the shard loads, outside any test; Stryker counts that as an error, not a kill"
+  },
+  {
+    "shard": "queue-and-limits",
+    "file": "src/stores/redis-data-maps.ts",
+    "mutator": "LogicalOperator",
+    "replacement": "byKind[kind] && \"\"",
+    "anchor": "(byKind[kind] ?? \"\")",
+    "kind": "runtime-error",
+    "reason": "LogicalOperator -> byKind[kind] && \"\": the column list of a kind with none is undefined, so .split throws ('Cannot read properties of undefined') while the module builds its data maps, outside any test, which Stryker counts as an error and not as a kill"
+  },
+  {
+    "shard": "queue-and-limits",
+    "file": "src/stores/redis-data-maps.ts",
+    "mutator": "ArrowFunction",
+    "replacement": "() => undefined",
+    "anchor": ".map((name) => [name, kind]),",
+    "kind": "runtime-error",
+    "reason": "ArrowFunction -> () => undefined: a column's entry is undefined, so Object.fromEntries throws while the module builds its data maps, outside any test, which Stryker counts as an error and not as a kill"
   }
 ]
