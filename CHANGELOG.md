@@ -8,6 +8,22 @@ tested against the `@agboss/core@X.Y.Z` on npm. Before 1.0 a minor release may b
 exact public surface is `api/redis.api.md`. Issue numbers are agbossjs/agboss's, pull requests
 this repository's.
 
+## [0.1.2] — 2026-12-10
+
+### Changed — breaking
+
+- **The package declares the core it was built for exactly** (agbossjs/agboss#1043): `"@agboss/core": "0.1.2"` in place of `^0.1.1`, because a release of the 0.1 series may change a store contract and the number does not say so. A store of 0.1.1 beside a 0.1.2 core is refused at assembly, as it declares no data map. The keys of 0.1.2 are not migrated from 0.1.1: a child row of 0.1.1 names no build and is claimed as before, a lease key keeps its token, and the cache of the marks is rewritten by the next push.
+
+### Added
+
+- **A tree's framework hold is cached with its marks** (agbossjs/agboss#1458, decision 45): after the database row is written, the push of the marks carries the hold (`ho` epoch, `hr` reason, `hb` build, `ha` raised at, `hl` lift latched at). An older epoch is ignored, a push that names no hold clears it; every read of a hold stays the database row's.
+- **The child queue claims a child by build** (agbossjs/agboss#1465, decision 44): a queued child keeps `buildId`, `snapshotHash`, `buildSequence` and `entryKey`, and the three claim calls (`claimFirstByStatusQueuedOrderByDepthDesc`, `findQueuedIsolatedWorkerChildren`, `claimIsolatedWorkerByTenantIdAndExecutionId`) take the claimer's `eligibility` into their one Lua script: a child is taken only when its `(snapshotHash, entryKey)` is among the allowed pairs and its rank is not above the claimer's, so during a rolling deployment an instance never takes a child it cannot continue and the child stays queued for one that can. A row that names no snapshot is claimed as before; one that names a snapshot and no rank or no launch point is never claimed. A requeue writes the four fields of the build that queues it again.
+- **The data map of the three stores and Redis's part of an erasure** (agbossjs/agboss#1470, agbossjs/agboss#1471, decisions 25 & 46): `RedisExecutionLeaseRepository`, `RedisChildExecutionQueueRepository` and `RedisRateLimitRepository` declare what their keys hold of a person (`static dataMap`: the free-text reason of a tree's pause in the cached marks, and a child's first state and failure; nothing else is content). The queue erases the rows of the trees a scope reaches (`eraseData`, one `DELETE_TREE` per tree, no `SCAN` and no `KEYS`). After the database commits `erased_at`, `markErased` sets the permanent flag `e` in the tree's cached marks and drops the cached reason; the flag makes the child queue's `SAVE` refuse a late child and the marks' push never write the reason again, so a worker thawed after the erasure cannot bring it back. Lease keys stay with their tokens; rate-limit keys expire on their own. The flag relies on the durable, no-eviction Redis the start checks require.
+
+### Fixed
+
+- **A save of a child into an erased tree throws `ExecutionError.Erased`** (agbossjs/agboss#1043, agbossjs/redis#32, decision 25): the child queue's `SAVE` answered an erased tree with the same `0` as a child that is already there, so `saveIfAbsent` returned `false` and the caller read the refusal as a duplicate. The script now answers `-1` and the store throws the core's `ExecutionError.Erased` (writer `saveQueuedChild`), as the core's queues do.
+
 ## [0.1.1] — 2026-12-03
 
 The first published version. Redis holds the **coordination stores only** — the execution leases,
