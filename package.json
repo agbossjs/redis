@@ -71,7 +71,7 @@
     "test:mutation": "stryker run"
   },
   "peerDependencies": {
-    "@agboss/core": "0.1.2"
+    "@agboss/core": "^0.1.2"
   },
   "dependencies": {
     "@redis/client": "^6.3.0",
