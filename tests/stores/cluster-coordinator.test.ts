@@ -1,5 +1,5 @@
 import { StoreClock, StoreTimeSource, type ExecutionLease } from "@agboss/core";
-import { InterruptMode } from "@agboss/core";
+import { ErasureKind, HoldReason, InterruptMode } from "@agboss/core";
 import {
   ClusterExecutionLeaseRepository,
   ClusterLeaseSyncOutcome,
@@ -14,15 +14,12 @@ import { keyOf } from "../../src/connection/scripts.js";
 import {
   ACQUIRE,
   CLOSE,
+  ERASE_MARKS,
   PUBLISH_MARKS,
   RAISE_EPOCH,
 } from "../../src/stores/leases/lease-scripts.js";
-import {
-  leaseKeyOf,
-  marksChannelOf,
-  marksKeyOf,
-  RedisClusterCoordinator,
-} from "../../src/stores/leases/redis-cluster-coordinator.js";
+import { leaseKeyOf, marksChannelOf, marksKeyOf } from "../../src/stores/leases/lease-keys.js";
+import { RedisClusterCoordinator } from "../../src/stores/leases/redis-cluster-coordinator.js";
 import { TestApplicationContext } from "../support/application-context.js";
 import { scriptedConnection, type ScriptRun } from "../support/scripted-connection.js";
 import { SharedKeptIds } from "../support/redis-store.js";
@@ -40,10 +37,9 @@ const PREFIX = "t:";
 const CLOCK = new StoreClock(StoreTimeSource.Test, { now: () => new Date(1_000) });
 
 const NAMES = new Map<string, string>(
-  Object.entries({ ACQUIRE, CLOSE, PUBLISH_MARKS, RAISE_EPOCH }).map(([name, script]) => [
-    script.sha,
-    name,
-  ]),
+  Object.entries({ ACQUIRE, CLOSE, ERASE_MARKS, PUBLISH_MARKS, RAISE_EPOCH }).map(
+    ([name, script]) => [script.sha, name],
+  ),
 );
 
 /** A connection whose scripts answer what `reply` says, recording each run by its script's name. */
@@ -91,11 +87,39 @@ describe("the cluster's lease on Redis: the coordinator", () => {
     expect(calls[0]?.args).toEqual([
       ...["1", "immediate", "after-step", "ops", "4"],
       ...[marksChannelOf(PREFIX), leaseKeyOf(PREFIX, "default", "root-1")],
+      ...["", "", "", "", ""],
     ]);
     expect(calls[1]?.args).toEqual([
       ...["0", "", "", "", ""],
       ...[marksChannelOf(PREFIX), leaseKeyOf(PREFIX, "default", "root-1")],
+      ...["", "", "", "", ""],
     ]);
+  });
+
+  it("pushes the framework's hold after the channel: epoch, reason, build, heldAt, liftAt (#1458)", async () => {
+    const { connection, calls } = scripted(() => 1);
+    const coordinator = new RedisClusterCoordinator(connection, CLOCK, application("a"));
+    const hold = { reason: HoldReason.CheckpointUnreadable, heldAt: 1_000, holdEpoch: 3 };
+
+    await coordinator.publishMarks(TREE, {
+      isCancelRequested: false,
+      hold: { ...hold, heldByBuildId: "b-1", liftAt: null },
+    });
+    await coordinator.publishMarks(TREE, {
+      isCancelRequested: false,
+      hold: { ...hold, liftAt: 2_500 },
+    });
+
+    expect(calls[0]?.args.slice(7)).toEqual(["3", hold.reason, "b-1", "1000", ""]);
+    expect(calls[1]?.args.slice(7)).toEqual(["3", hold.reason, "", "1000", "2500"]);
+  });
+
+  it("marks a tree erased with ERASE_MARKS on its marks key, no arguments, and no other script", async () => {
+    const { connection, calls } = scripted(() => 1);
+
+    await new RedisClusterCoordinator(connection, CLOCK, application("a")).markErased(TREE);
+
+    expect(calls).toEqual([{ script: "ERASE_MARKS", keys: [marksKeyOf(PREFIX, TREE)], args: [] }]);
   });
 
   it("the marks are signalled on the channel `<prefix>lease-marks`, spelled out: the one a subscriber of another instance listens on", async () => {
@@ -151,6 +175,12 @@ describe("the lease store on Redis beside the database's row (D6)", () => {
   afterEach(() => {
     for (const durable of durables.splice(0)) durable.close();
   });
+
+  /** Whether the database's row of `TREE` says erased. */
+  const erasedIn = async (durable: SharedKeptIds): Promise<boolean | undefined> =>
+    (
+      await durable.treesOfScope({ kind: ErasureKind.Tenant, tenantId: "default" }, { limit: 10 })
+    ).items.find((one) => one.rootExecutionId === TREE.rootExecutionId)?.isErased;
 
   const storeOf = (connection: RedisConnection, durable: SharedKeptIds) =>
     new RedisExecutionLeaseRepository(connection, CLOCK, application("a"), durable);
@@ -275,6 +305,47 @@ describe("the lease store on Redis beside the database's row (D6)", () => {
     const pushes = calls.filter((call) => call.script === "PUBLISH_MARKS");
     expect(pushes[0]?.args.slice(2, 5)).toEqual(["immediate", "ops", "3"]);
     expect(pushes[1]?.args.slice(2, 5)).toEqual(["", "", "3"]);
+  });
+
+  it("an erased tree: the database's erased_at is committed first, the flag in Redis is set after (#1471)", async () => {
+    const durable = durableOf();
+    let rowAtErase: unknown;
+    const { connection, calls } = scripted(() => {
+      rowAtErase = erasedIn(durable);
+      return 1;
+    });
+
+    const marked = await storeOf(connection, durable).markErased(TREE);
+
+    expect(marked).toBe(true);
+    expect(await rowAtErase).toBe(true);
+    expect(calls.map((call) => call.script)).toEqual(["ERASE_MARKS"]);
+  });
+
+  it("a Redis that is down after the row is erased rejects the call; the repeat finds the row erased and still sets the flag", async () => {
+    const durable = durableOf();
+    const down = scripted(() => Promise.reject(new Error("Redis is down")));
+
+    await expect(storeOf(down.connection, durable).markErased(TREE)).rejects.toBeInstanceOf(
+      StoreError.OutcomeUnknown,
+    );
+    const back = scripted(() => 1);
+    const repeated = await storeOf(back.connection, durable).markErased(TREE);
+
+    // the database says it was already erased, and Redis is told all the same
+    expect(repeated).toBe(false);
+    expect(back.calls.map((call) => call.script)).toEqual(["ERASE_MARKS"]);
+    expect(await erasedIn(durable)).toBe(true);
+  });
+
+  it("a database that cannot be written fails the erasure before Redis is told anything", async () => {
+    const durable = durableOf();
+    durable.close();
+    const { connection, calls } = scripted(() => 1);
+
+    await expect(storeOf(connection, durable).markErased(TREE)).rejects.toThrow();
+
+    expect(calls).toEqual([]);
   });
 
   it("claims an execution id in the database only; a lease key of a new id is another database's", async () => {

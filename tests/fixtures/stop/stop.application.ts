@@ -24,7 +24,7 @@ import {
   type OutputOf,
 } from "@agboss/core";
 import { Text } from "@agboss/core/dto";
-import { hours, usd, type Usd } from "@agboss/core/units";
+import { hours, minutes, seconds, usd, type Usd } from "@agboss/core/units";
 import { RedisDriver } from "../../../src/index.js";
 
 /**
@@ -50,6 +50,8 @@ export class StopSummaryDto {
   input: { item: ItemDto },
   output: ItemDto,
   deps: [ExecutionContext],
+  effect: "read-only",
+  timeout: minutes(5),
 })
 export class StopHoldAction implements ActionHandler<StopHoldAction> {
   constructor(private readonly executionContext: ExecutionContext) {}
@@ -91,6 +93,8 @@ export class StopBatchStart {}
   description: "Names what was checked",
   input: { results: listOf(ItemDto) },
   output: StopSummaryDto,
+  effect: "read-only",
+  timeout: seconds(30),
 })
 export class StopSummaryAction implements ActionHandler<StopSummaryAction> {
   execute(input: InputOf<StopSummaryAction>): Promise<OutputOf<StopSummaryAction>> {

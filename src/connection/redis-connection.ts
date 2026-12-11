@@ -1,4 +1,11 @@
-import { Clock, Injectable, type OnDestroy, type OnInit, type StoreDescriptor } from "@agboss/core";
+import {
+  AllowInProcessState,
+  Clock,
+  Injectable,
+  type OnDestroy,
+  type OnInit,
+  type StoreDescriptor,
+} from "@agboss/core";
 import { CLUSTER_SETTINGS, type OnAbandon, type ResolvedSettings } from "@agboss/core/stores";
 import { createClient } from "@redis/client";
 import type { NodeRedisClient, RedisClient } from "./redis-client.js";
@@ -129,7 +136,11 @@ function settingsOf(
  * test (`new RedisConnection({ url })`). Only coordination stores live here (leases, rate limits,
  * the child queue); fenced effects and outbound calls stay on a durable store (agbossjs/agboss#526).
  */
-@Injectable({ deps: [CLUSTER_SETTINGS, Clock] })
+@AllowInProcessState({
+  reason:
+    "a subscription registry is per-process by nature: it holds no execution state and is rebuilt on connect",
+})
+@Injectable({ deps: [CLUSTER_SETTINGS, Clock], effect: "writes-db" })
 export class RedisConnection implements OnInit, OnDestroy, OnAbandon {
   /**
    * Its own backend: the connection a `@ClusterStorage` of `RedisDriver` makes, reading the cluster's

@@ -6,6 +6,7 @@ import { RedisChildExecutionQueueRepository, RedisRateLimitRepository } from "..
 import { leasesOf, redisStore, testKeySpace } from "../support/redis-store.js";
 import { storesOfShard } from "./mutation-contracts.js";
 import { DURABLE_URL } from "../support/server.js";
+import { redisErasure } from "../support/redis-erasure.js";
 
 /**
  * agbossjs/agboss#693 AC1 — every Redis store through the core's `storeConformance` (#526): the
@@ -31,6 +32,8 @@ describe.skipIf(DURABLE_URL === "")("the Redis stores through storeConformance",
     name: "Redis",
     interleavings: { depth: 8, walks: 200, timeLimit: minutes(15) },
     reset: () => space.reset(),
+    // the erasure proof (#1472): the lease store and the queue; the flag `e` of SAVE, PUBLISH_MARKS and the queue rows
+    erasure: redisErasure(space),
     without: ["executionAuditLog", "fencedEffect", "outboundCall"],
     stores: storesOfShard({
       executionLease: redisStore(space, (connection, seam) => leasesOf(space, connection, seam)),

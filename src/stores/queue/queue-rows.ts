@@ -1,7 +1,14 @@
-import { ChildPlacement, ExecutionRecordStatus, type QueuedChildExecution } from "@agboss/core";
+import {
+  ChildPlacement,
+  ExecutionRecordStatus,
+  type ChildExecutionQueueCounts,
+  type QueuedChildExecution,
+} from "@agboss/core";
 import { assertValidInstant } from "@agboss/core/stores";
 import { z } from "zod";
 import { keyOf } from "../../connection/scripts.js";
+import { buildFieldsOf } from "./queue-eligibility.js";
+import { marksKeyOf } from "../leases/lease-keys.js";
 import { QUEUED_AT_DIGITS } from "./queue-scripts.js";
 
 /** How the queue's rows and members are written and read back (agbossjs/agboss#693, #1286). */
@@ -29,6 +36,11 @@ const Row = z.object({
   failure: z.string().optional(),
   placement: z.enum(ChildPlacement).optional(),
   excludeInstanceId: z.string().optional(),
+  // the build that queued it (#1465): its identity, its rank and where it was launched from; all four or none
+  buildId: z.string().optional(),
+  snapshotHash: z.string().optional(),
+  buildSequence: z.string().transform(Number).pipe(z.number().int().nonnegative()).optional(),
+  entryKey: z.string().optional(),
 });
 
 /** A row as the contract gives it back. */
@@ -44,6 +56,21 @@ export const childOf = (
     failure: row.failure,
   };
 };
+
+/** The fields a save writes: the row's own, the placement and the build's four (#1465) when the child has them. */
+export const savedFieldsOf = (
+  child: QueuedChildExecution,
+  queuedAt: string,
+): Record<string, string> => ({
+  ...{ tenantId: child.tenantId, executionId: child.executionId },
+  ...{ rootExecutionId: child.rootExecutionId, parentExecutionId: child.parentExecutionId },
+  ...{ rootWorkflow: child.rootWorkflow, workflow: child.workflow },
+  ...{ depth: String(child.depth), status: ExecutionRecordStatus.Queued, run: child.run },
+  queuedAt,
+  ...(child.placement === undefined ? {} : { placement: child.placement }),
+  ...(child.excludeInstanceId === undefined ? {} : { excludeInstanceId: child.excludeInstanceId }),
+  ...buildFieldsOf(child),
+});
 
 /** A flat `HGETALL` reply (name, value, …) as fields: each name at an even place, its value after it. */
 export const fieldsOf = (reply: unknown): Record<string, string | undefined> => {
@@ -71,6 +98,12 @@ export const queuedAtOf = (member: string): Date =>
 /** The depth script's reply: the queued count, the running count, the oldest queued member or nil. */
 export const DepthReply = z.tuple([z.number().int(), z.number().int(), z.string().nullable()]);
 
+/** The depth script's reply as the contract's counts. */
+export const countsOf = (reply: unknown): ChildExecutionQueueCounts => {
+  const [queued, running, oldest] = DepthReply.parse(reply);
+  return { queued, running, oldestQueuedAt: oldest === null ? undefined : queuedAtOf(oldest) };
+};
+
 /** The keys of the queue under a connection's prefix. */
 export interface QueueKeys {
   /** A child's row: one hash. */
@@ -87,6 +120,8 @@ export interface QueueKeys {
   tree(tree: Pick<QueuedChildExecution, "tenantId" | "rootExecutionId">): string;
   /** What every save publishes on. */
   readonly channel: string;
+  /** The cached marks of the tree a child belongs to: its permanent erasure flag `e` refuses a save (#1471). */
+  marks(tree: Pick<QueuedChildExecution, "tenantId" | "rootExecutionId">): string;
 }
 
 /** The keys of the queue under `prefix`. */
@@ -98,6 +133,7 @@ export const queueKeysOf = (prefix: string): QueueKeys => ({
   running: `${prefix}children-running`,
   tree: (tree) => keyOf(prefix, "children-of", tree.tenantId, tree.rootExecutionId),
   channel: `${prefix}child-queued`,
+  marks: (tree) => marksKeyOf(prefix, tree),
 });
 
 /**

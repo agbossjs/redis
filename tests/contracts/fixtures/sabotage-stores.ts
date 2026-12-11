@@ -10,10 +10,8 @@ import {
 import { ClusterExecutionLeaseRepository } from "@agboss/core/stores";
 import type { Milliseconds } from "@agboss/core/units";
 import type { RedisConnection } from "../../../src/index.js";
-import {
-  leaseKeyOf,
-  RedisClusterCoordinator,
-} from "../../../src/stores/leases/redis-cluster-coordinator.js";
+import { leaseKeyOf } from "../../../src/stores/leases/lease-keys.js";
+import { RedisClusterCoordinator } from "../../../src/stores/leases/redis-cluster-coordinator.js";
 
 /**
  * agbossjs/agboss#693 AC3 — Redis lease stores broken the two ways a port to Redis gets wrong, each

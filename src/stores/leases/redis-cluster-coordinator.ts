@@ -4,11 +4,13 @@ import type { TreeMarks } from "@agboss/core";
 import type { Milliseconds } from "@agboss/core/units";
 import { z } from "zod";
 import type { RedisConnection } from "../../connection/redis-connection.js";
-import { keyOf, runScript, type RedisScript } from "../../connection/scripts.js";
+import { runScript, type RedisScript } from "../../connection/scripts.js";
 import { storeNowArgumentOf } from "../store-time.js";
+import { leaseKeyOf, marksChannelOf, marksKeyOf } from "./lease-keys.js";
 import {
   ACQUIRE,
   CLOSE,
+  ERASE_MARKS,
   PUBLISH_MARKS,
   RAISE_EPOCH,
   RECLAIM,
@@ -23,19 +25,17 @@ const Taken = z.union([
 const Reclaimed = z.tuple([z.number(), z.number(), z.number()]);
 const Remaining = z.number();
 
+/** The hold of a push as the script's arguments (#1458): its epoch, reason, build, `heldAt` and `liftAt`; all empty for none. */
+const holdArgumentsOf = (hold: TreeMarks["hold"]): readonly string[] =>
+  hold === undefined
+    ? ["", "", "", "", ""]
+    : [
+        ...[String(hold.holdEpoch), hold.reason, hold.heldByBuildId ?? ""],
+        ...[String(hold.heldAt), hold.liftAt === null ? "" : String(hold.liftAt)],
+      ];
+
 /** A lease's time left as the server answered it: whole ms, never below 0. */
 const remainingOf = (value: number): Milliseconds => Math.max(0, Math.floor(value)) as Milliseconds;
-
-/** The channel every push of marks is signalled on (D6): its message is the tree's lease key. */
-export const marksChannelOf = (keyPrefix: string): string => `${keyPrefix}lease-marks`;
-
-/** The key of the tree's cached marks. */
-export const marksKeyOf = (keyPrefix: string, tree: ExecutionTree): string =>
-  keyOf(keyPrefix, "lease-marks", tree.tenantId, tree.rootExecutionId);
-
-/** The key of the tree's lease hash. */
-export const leaseKeyOf = (keyPrefix: string, tenantId: string, rootExecutionId: string): string =>
-  keyOf(keyPrefix, "lease", tenantId, rootExecutionId);
 
 /**
  * What the cluster does of a tree's lease, on Redis (agbossjs/agboss#693, #1321e, D6): the liveness
@@ -142,7 +142,23 @@ export class RedisClusterCoordinator implements ClusterLeaseCoordinator {
         marks.fencedThroughToken === undefined ? "" : String(marks.fencedThroughToken),
         marksChannelOf(prefix),
         leaseKeyOf(prefix, tree.tenantId, tree.rootExecutionId),
+        ...holdArgumentsOf(marks.hold),
       ],
+    );
+  }
+
+  /**
+   * The tree's permanent erasure flag `e` (#1471, decisions 25 & 46), set only after the database's `erased_at` is
+   * committed (the caller's order): from then on `publishMarks` never writes the pause's free-text reason again and a
+   * child of the tree is no longer queued. Clears the cached reason. A repeat sets it again.
+   */
+  async markErased(tree: ExecutionTree): Promise<void> {
+    await runScript(
+      this.connection.client,
+      ERASE_MARKS,
+      [marksKeyOf(this.connection.keyPrefix, tree)],
+      // Stryker disable next-line ArrayDeclaration: the script reads no ARGV
+      [],
     );
   }
 

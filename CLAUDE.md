@@ -57,6 +57,11 @@ against a real Redis (`AGBOSS_REDIS_TEST_URL`) · api-extractor (`api/redis.api.
   rate limits use the framework's `Clock`. Lease keys are never deleted or expired. The queue's watch
   (agbossjs/agboss#777, `queue/queue-watch.ts`): the save script publishes, each watch subscribes on
   a connection of its own (`RedisConnection.subscriber()`, `@internal`), a reconnect wakes it once.
+- `src/stores/redis-data-maps.ts` — the data maps of the three stores (#1470): a collection is a kind
+  of key, its columns the fields of the hash; erasure (#1471, DB first): `RedisExecutionLeaseRepository.markErased`
+  sets the permanent flag `e` in the tree's cached marks after the database's `erased_at` (the queue's
+  `SAVE` and the marks' push read it), the queue's `eraseData` runs `DELETE_TREE` per root the scope
+  reaches (no `SCAN`/`KEYS`); the queue's claims (#1465) take the claimer's eligibility into their script.
 - `tests/connection/` — unit tests with fakes (no server); `tests/integration/` — against a durable
   primary, one with the defaults and a replica; `tests/contracts/` — `storeConformance` and the
   sabotage proofs; `tests/faults/`, `tests/crash/`, `tests/layout/` (the one-backend rule on

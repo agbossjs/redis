@@ -10,6 +10,8 @@ export default defineConfig({
     // the unit tests run anywhere; the integration tests need AGBOSS_REDIS_TEST_URL — in CI a
     // missing URL fails the run, locally those tests are skipped with a notice (see the setup)
     globalSetup: ["./tests/support/global-setup.ts"],
+    // every test file's own TMPDIR, removed with it (tests/support/private-tmpdir.ts)
+    setupFiles: ["./tests/support/private-tmpdir.ts"],
     // at most two workers: the suite runs next to other work on a developer's machine
     maxWorkers: 2,
     minWorkers: 1,

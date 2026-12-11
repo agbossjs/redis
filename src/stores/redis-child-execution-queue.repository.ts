@@ -3,14 +3,17 @@ import {
   ChildExecutionQueueRepository,
   ChildPlacement,
   Clock,
-  ExecutionRecordStatus,
   Injectable,
   Logger,
+  type ChildClaimEligibility,
   type ChildExecutionEnd,
   type ChildExecutionQueueCounts,
   type ChildExecutionQueueWatch,
+  type DataMap,
+  type ErasureTarget,
   type QueuedChildExecution,
   type StoreDescriptor,
+  type StoreErasure,
 } from "@agboss/core";
 import { RedisConnection } from "../connection/redis-connection.js";
 import { runScript } from "../connection/scripts.js";
@@ -18,7 +21,6 @@ import {
   CLAIM,
   CLAIM_ISOLATED,
   COMPLETE,
-  DELETE_TREE,
   DEPTH,
   QUEUED_ISOLATED,
   SAVE,
@@ -26,15 +28,18 @@ import {
 } from "./queue/queue-scripts.js";
 import {
   childOf,
-  DepthReply,
+  countsOf,
   fieldsOf,
   queueKeysOf,
-  queuedAtOf,
   rowsOf,
+  savedFieldsOf,
   savedTimesOf,
   type QueueKeys,
 } from "./queue/queue-rows.js";
+import { ERASED, eligibilityArgumentsOf, erasedWriteOf } from "./queue/queue-eligibility.js";
 import { LivenessWatch } from "./queue/queue-watch-liveness.js";
+import { deletedTree, erasedRows } from "./queue/queue-erasure.js";
+import { REDIS_CHILD_QUEUE_DATA_MAP } from "./redis-data-maps.js";
 
 /**
  * `ChildExecutionQueueRepository` on Redis (agbossjs/agboss#693): a child is one hash, the queued
@@ -46,10 +51,13 @@ import { LivenessWatch } from "./queue/queue-watch-liveness.js";
  * keep: the queued members by time alone and the running rows. The watch (agbossjs/agboss#777) is a
  * subscription to the channel every save publishes on, one connection of its own per watch.
  */
-@Injectable({ deps: [RedisConnection, Clock, ApplicationContext, Logger] })
+@Injectable({ deps: [RedisConnection, Clock, ApplicationContext, Logger], effect: "writes-db" })
 export class RedisChildExecutionQueueRepository extends ChildExecutionQueueRepository {
   /** Its own backend: the store a `@ClusterStorage` of `RedisDriver` is made of (agbossjs/agboss#1321, #1324). */
   static readonly store: StoreDescriptor = { backend: "redis" };
+
+  /** What the keys keep of a person (#1470, ADR-0037): a child's first state and failure, under its tenant and root. */
+  static readonly dataMap: DataMap = REDIS_CHILD_QUEUE_DATA_MAP;
 
   constructor(
     private readonly connection: RedisConnection,
@@ -70,17 +78,7 @@ export class RedisChildExecutionQueueRepository extends ChildExecutionQueueRepos
   async saveIfAbsent(child: QueuedChildExecution): Promise<boolean> {
     const id = JSON.stringify([child.tenantId, child.executionId]);
     const { queuedAt, member, claimedAt } = savedTimesOf(child);
-    const fields = {
-      ...{ tenantId: child.tenantId, executionId: child.executionId },
-      ...{ rootExecutionId: child.rootExecutionId, parentExecutionId: child.parentExecutionId },
-      ...{ rootWorkflow: child.rootWorkflow, workflow: child.workflow },
-      ...{ depth: String(child.depth), status: ExecutionRecordStatus.Queued, run: child.run },
-      queuedAt,
-      ...(child.placement === undefined ? {} : { placement: child.placement }),
-      ...(child.excludeInstanceId === undefined
-        ? {}
-        : { excludeInstanceId: child.excludeInstanceId }),
-    };
+    const fields = savedFieldsOf(child, queuedAt);
     const isIsolated = child.placement === ChildPlacement.IsolatedWorker;
     const saved = await runScript(
       this.connection.client,
@@ -88,7 +86,7 @@ export class RedisChildExecutionQueueRepository extends ChildExecutionQueueRepos
       [
         ...[this.#keys.row(child.tenantId, child.executionId), this.#keys.queue(isIsolated)],
         ...[this.#keys.tree(child), this.#keys.byTime, this.#keys.running],
-        this.#keys.queue(!isIsolated),
+        ...[this.#keys.queue(!isIsolated), this.#keys.marks(child)],
       ],
       [
         ...[id, `${member}${id}`, String(-child.depth), claimedAt],
@@ -96,6 +94,7 @@ export class RedisChildExecutionQueueRepository extends ChildExecutionQueueRepos
         ...Object.entries(fields).flat(),
       ],
     );
+    if (saved === ERASED) throw erasedWriteOf(child);
     return saved === 1;
   }
 
@@ -107,7 +106,9 @@ export class RedisChildExecutionQueueRepository extends ChildExecutionQueueRepos
     return Object.keys(fields).length === 0 ? undefined : childOf(fields);
   }
 
-  async claimFirstByStatusQueuedOrderByDepthDesc(): Promise<QueuedChildExecution | undefined> {
+  async claimFirstByStatusQueuedOrderByDepthDesc(
+    eligibility?: ChildClaimEligibility,
+  ): Promise<QueuedChildExecution | undefined> {
     const reply = await runScript(
       this.connection.client,
       CLAIM,
@@ -116,17 +117,24 @@ export class RedisChildExecutionQueueRepository extends ChildExecutionQueueRepos
         this.#keys.rowPrefix,
         this.applicationContext.instanceId,
         String(this.clock.now().getTime()),
+        ...eligibilityArgumentsOf(eligibility),
       ],
     );
     return reply === null ? undefined : childOf(fieldsOf(reply));
   }
 
-  async findQueuedIsolatedWorkerChildren(limit: number): Promise<readonly QueuedChildExecution[]> {
+  async findQueuedIsolatedWorkerChildren(
+    limit: number,
+    eligibility?: ChildClaimEligibility,
+  ): Promise<readonly QueuedChildExecution[]> {
     const reply = await runScript(
       this.connection.client,
       QUEUED_ISOLATED,
       [this.#keys.queue(true)],
-      [this.#keys.rowPrefix, String(Math.max(0, Math.floor(limit)))],
+      [
+        ...[this.#keys.rowPrefix, String(Math.max(0, Math.floor(limit)))],
+        ...eligibilityArgumentsOf(eligibility),
+      ],
     );
     return rowsOf(reply);
   }
@@ -134,6 +142,7 @@ export class RedisChildExecutionQueueRepository extends ChildExecutionQueueRepos
   async claimIsolatedWorkerByTenantIdAndExecutionId(
     tenantId: string,
     executionId: string,
+    eligibility?: ChildClaimEligibility,
   ): Promise<QueuedChildExecution | undefined> {
     const reply = await runScript(
       this.connection.client,
@@ -142,7 +151,10 @@ export class RedisChildExecutionQueueRepository extends ChildExecutionQueueRepos
         ...[this.#keys.row(tenantId, executionId), this.#keys.queue(true)],
         ...[this.#keys.byTime, this.#keys.running],
       ],
-      [this.applicationContext.instanceId, String(this.clock.now().getTime())],
+      [
+        ...[this.applicationContext.instanceId, String(this.clock.now().getTime())],
+        ...eligibilityArgumentsOf(eligibility),
+      ],
     );
     return reply === null ? undefined : childOf(fieldsOf(reply));
   }
@@ -186,15 +198,16 @@ export class RedisChildExecutionQueueRepository extends ChildExecutionQueueRepos
     tenantId: string,
     rootExecutionId: string,
   ): Promise<void> {
-    await runScript(
-      this.connection.client,
-      DELETE_TREE,
-      [
-        ...[this.#keys.tree({ tenantId, rootExecutionId }), this.#keys.queue(false)],
-        ...[this.#keys.byTime, this.#keys.running, this.#keys.queue(true)],
-      ],
-      [this.#keys.rowPrefix],
-    );
+    await deletedTree(this.connection.client, this.#keys, { tenantId, rootExecutionId });
+  }
+
+  /**
+   * Erases the rows of the trees the scope reaches (#1471, ADR-0037): the roots the lease store's fence rows name
+   * (`target.keys()`, already marked erased in the database and in Redis), each by `DELETE_TREE` over the tree's own set of
+   * rows — no `SCAN`, no `KEYS`, a number of steps bounded by the tree's children.
+   */
+  eraseData(target: ErasureTarget): Promise<StoreErasure> {
+    return erasedRows(this.connection.client, this.#keys, target);
   }
 
   async countByStatus(): Promise<ChildExecutionQueueCounts> {
@@ -205,12 +218,7 @@ export class RedisChildExecutionQueueRepository extends ChildExecutionQueueRepos
       // Stryker disable next-line ArrayDeclaration: the depth script reads no ARGV
       [],
     );
-    const [queued, running, oldest] = DepthReply.parse(reply);
-    return {
-      queued,
-      running,
-      oldestQueuedAt: oldest === null ? undefined : queuedAtOf(oldest),
-    };
+    return countsOf(reply);
   }
 
   /**
