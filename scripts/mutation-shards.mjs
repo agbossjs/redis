@@ -40,7 +40,7 @@ export const SHARDS = {
       "tests/contracts/{store-conformance,cluster-lease}.test.ts",
       "tests/connection/{scripts,outcome,script-replies}.test.ts",
       "tests/stores/cluster-coordinator.test.ts",
-      "tests/integration/{stores,stored-layout,lease-key-conflict,cancel-mark-durable,cluster-lease,outcome,erasure}.integration.test.ts",
+      "tests/integration/{stores,stored-layout,lease-key-conflict,cancel-mark-durable,bound-cancel-steer,cluster-lease,outcome,erasure}.integration.test.ts",
     ],
   },
   // the child queue (its saves, claims — by build, #1465 — its erasure and the watch that wakes a waiter: agbossjs/agboss#777,

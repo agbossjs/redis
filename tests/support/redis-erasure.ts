@@ -1,10 +1,38 @@
 import type { RawRow } from "@agboss/core/testing/contracts";
-import type { ErasureContractTarget } from "@agboss/core/testing/contracts";
+import type { ErasureContractTarget, StoreInstanceContext } from "@agboss/core/testing/contracts";
+import type { DataMap, DataMapCollection } from "@agboss/core";
+import { ClusterExecutionLeaseRepository } from "@agboss/core/stores";
 import type { RedisConnection } from "../../src/index.js";
-import { RedisChildExecutionQueueRepository } from "../../src/index.js";
+import {
+  RedisChildExecutionQueueRepository,
+  RedisExecutionLeaseRepository,
+} from "../../src/index.js";
+import { REDIS_LEASE_DATA_MAP } from "../../src/stores/redis-data-maps.js";
 import { RecordingLogger } from "./recording-logger.js";
 import { sweepKeys, type SweptKey } from "./key-sweep.js";
-import { connectionOf, leasesOf, type TestKeySpace } from "./redis-store.js";
+import { connectionOf, type TestKeySpace } from "./redis-store.js";
+
+/** The tree-fence collection of the core's database lease store, as its data map declares it. */
+const fencesOf = (map: DataMap): DataMapCollection => {
+  const fences = map.collections.agboss_tree_fences;
+  if (fences === undefined) throw new Error("the core's lease data map has no agboss_tree_fences");
+  return fences;
+};
+
+/**
+ * The Redis lease store with the whole of what it writes of a person (agbossjs/redis#59, `redis#32`): its own keys
+ * (`REDIS_LEASE_DATA_MAP`) and the database's tree-fence row it hands the erasure's marks and an operator's pending
+ * directive to (#1529) — so the erasure contract sweeps both, and proves the steer's free text is cleared where it lives.
+ * Only the test's world declares the union; the published store declares what Redis holds.
+ */
+class FootprintLeases extends RedisExecutionLeaseRepository {
+  static override readonly dataMap: DataMap = {
+    collections: {
+      ...REDIS_LEASE_DATA_MAP.collections,
+      agboss_tree_fences: fencesOf(ClusterExecutionLeaseRepository.dataMap),
+    },
+  };
+}
 
 /** The columns a raw row of a key family has, besides a hash's own fields: what the data map names for sets, sorted sets and strings. */
 const cellsOf = (key: SweptKey, hash: Readonly<Record<string, string>>): Record<string, string> => {
@@ -38,9 +66,20 @@ async function rawRowsOf(connection: RedisConnection): Promise<readonly RawRow[]
   return rows;
 }
 
+/** The lease store of `space` for one instance, declaring both halves of what it writes. */
+const footprintLeasesOf = (
+  space: TestKeySpace,
+  connection: RedisConnection,
+  seam: StoreInstanceContext,
+): FootprintLeases => {
+  space.keptIds.follow(seam.storeClock);
+  return new FootprintLeases(connection, seam.storeClock, seam.application, space.keptIds);
+};
+
 /**
  * The erasure contract's target for Redis (agbossjs/agboss#1472): the lease store and the child queue over one key space, the
- * lease store beside the database's (the core's SQLite) it mirrors into; the fencing contracts are not here. Needs a durable
+ * lease store beside the database's (the core's SQLite) it mirrors into, whose tree-fence rows are swept with the keys
+ * (agbossjs/redis#59); the fencing contracts are not here. Needs a durable
  * server with no eviction: under `RedisDurabilityOptOut` the flag `e` is outside the guarantee (decision 46).
  */
 export const redisErasure = (space: TestKeySpace): ErasureContractTarget => ({
@@ -51,7 +90,7 @@ export const redisErasure = (space: TestKeySpace): ErasureContractTarget => ({
     space.idle.push(connection);
     return {
       stores: {
-        leases: leasesOf(space, connection, seam),
+        leases: footprintLeasesOf(space, connection, seam),
         childQueue: new RedisChildExecutionQueueRepository(
           connection,
           seam.clock,
@@ -59,7 +98,7 @@ export const redisErasure = (space: TestKeySpace): ErasureContractTarget => ({
           new RecordingLogger(),
         ),
       },
-      rawRows: () => rawRowsOf(connection),
+      rawRows: async () => [...(await rawRowsOf(connection)), ...space.keptIds.fenceRows()],
     };
   },
 });

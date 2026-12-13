@@ -9,7 +9,7 @@ import {
   type ExecutionLeaseRepository,
 } from "@agboss/core";
 import { SqliteConnection } from "@agboss/core/stores";
-import type { ContractTarget, StoreInstanceContext } from "@agboss/core/testing/contracts";
+import type { ContractTarget, RawRow, StoreInstanceContext } from "@agboss/core/testing/contracts";
 import { RedisConnection, RedisExecutionLeaseRepository } from "../../src/index.js";
 import { TestApplicationContext } from "./application-context.js";
 import { DURABLE_URL } from "./server.js";
@@ -62,6 +62,21 @@ export class SharedKeptIds extends SqliteExecutionLeaseRepository {
   follow(clock: StoreClock): void {
     this.#followed.current =
       clock.source === StoreTimeSource.Test ? clock : new StoreClock(StoreTimeSource.Test);
+  }
+
+  /**
+   * The tree-fence rows as raw rows, read from the file and never through a store (agbossjs/redis#59): where the Redis lease
+   * store hands an erasure's marks and an operator's pending directive (#1529) — the columns ClusterFenceRows writes, which
+   * Redis never holds. Every column, a `null` as the empty text.
+   */
+  fenceRows(): readonly RawRow[] {
+    const rows = this.connection.database.prepare("SELECT * FROM agboss_tree_fences").all();
+    return rows.map((row) => ({
+      collection: "agboss_tree_fences",
+      cells: Object.fromEntries(
+        Object.entries(row).map(([column, value]) => [column, value === null ? "" : String(value)]),
+      ),
+    }));
   }
 
   /** Closes the file and removes it. */
