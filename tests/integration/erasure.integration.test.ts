@@ -4,12 +4,14 @@
  * field of every key the package writes (a child's first state and failure, a pause's reason in the
  * cached marks), for two tenants and for two trees of one tenant; after an erasure the keys of the
  * erased tree hold none of it and everything of the others stays. The flag `e` of a tree's marks is
- * permanent: set after the database's `erased_at`, it refuses a late child save and keeps a thawed
- * worker from bringing the reason back; the lease keys, with their tokens, stay.
+ * permanent: set after the database's `erased_at`, it refuses a late child save and keeps a push already
+ * in flight from bringing the reason or the hold back (#1604: the database refuses a late command itself);
+ * the lease keys, with their tokens, stay.
  */
 import {
   ChildPlacement,
   ErasureKind,
+  ExecutionError,
   ExecutionRecordStatus,
   HoldReason,
   InterruptMode,
@@ -29,6 +31,7 @@ import {
 } from "../../src/index.js";
 import { keyOf } from "../../src/connection/scripts.js";
 import { marksKeyOf } from "../../src/stores/leases/lease-keys.js";
+import { RedisClusterCoordinator } from "../../src/stores/leases/redis-cluster-coordinator.js";
 import { TestApplicationContext } from "../support/application-context.js";
 import { sweepKeys } from "../support/key-sweep.js";
 import { RecordingLogger } from "../support/recording-logger.js";
@@ -190,37 +193,65 @@ describe.skipIf(DURABLE_URL === "")("the data map and the erasure on the real se
     });
   });
 
-  it("a worker thawed after the erasure cannot bring the reason back: the pause's mode is cached, its text is not", async () => {
-    const s = await stores();
-    await s.leases.acquire("t-p", "root-1", LEASE);
-    await erase(s, tenant("t-p"), ["root-1"]);
+  /** The cluster's side alone: what a push already in flight when the erasure ran writes into the cache. */
+  const pusherOf = (s: Awaited<ReturnType<typeof stores>>) =>
+    new RedisClusterCoordinator(
+      s.connection,
+      new StoreClock(StoreTimeSource.Test, clock),
+      new TestApplicationContext(),
+    );
+  const CLEARED: readonly string[] = ["r", "ho", "hr", "hb", "ha", "hl"];
+  const HELD = { reason: HoldReason.CheckpointUnreadable, heldAt: 1_000, holdEpoch: 3 } as const;
 
-    // the database row is erased and the marks are pushed again by a late command
-    await s.leases.requestPause(treeOf("t-p", "root-1"), {
-      mode: InterruptMode.Immediate,
-      reason: "reason-after-erasure",
+  it("#1604: a late command on an erased tree is refused by the database and pushes nothing; a push already in flight brings back neither the reason nor the hold", async () => {
+    const s = await stores();
+    const tree = treeOf("t-p", "root-1");
+    await s.leases.acquire("t-p", "root-1", LEASE);
+    await s.leases.raiseFrameworkHold(tree, { reason: HoldReason.NoCompatibleBuild });
+    await s.leases.requestPause(tree, { mode: InterruptMode.AfterStep, reason: "before" });
+    const marks = marksKeyOf(space.prefix, tree);
+    expect(await s.connection.native.hGet(marks, "ho")).toBe("1");
+    await erase(s, tenant("t-p"), ["root-1"]);
+    const erased = await s.connection.native.hGetAll(marks);
+
+    await expect(
+      s.leases.requestPause(tree, {
+        mode: InterruptMode.Immediate,
+        reason: "reason-after-erasure",
+      }),
+    ).rejects.toBeInstanceOf(ExecutionError.Erased);
+    expect(await s.connection.native.hGetAll(marks)).toEqual(erased);
+    await pusherOf(s).publishMarks(tree, {
+      isCancelRequested: false,
+      pause: { mode: InterruptMode.Immediate, reason: "reason-after-erasure" },
+      hold: { ...HELD, liftAt: null, heldByBuildId: "b-late" },
     });
 
-    const marks = marksKeyOf(space.prefix, treeOf("t-p", "root-1"));
-    expect(await s.connection.native.hGet(marks, "r")).toBeNull();
+    // the erasure itself dropped the reason and the whole hold from the cache, in one script
+    expect(erased).toMatchObject({ e: "1", p: "after-step" });
+    expect(Object.keys(erased).filter((field) => CLEARED.includes(field))).toEqual([]);
+    for (const field of CLEARED) expect(await s.connection.native.hExists(marks, field)).toBe(0);
     expect(await s.connection.native.hGet(marks, "p")).toBe("immediate");
     expect(await s.connection.native.hGet(marks, "e")).toBe("1");
-    expect(
-      (await sweepKeys(s.connection)).some((key) => key.text.includes("reason-after-erasure")),
-    ).toBe(false);
+    const keys = await sweepKeys(s.connection);
+    expect(keys.some((key) => /reason-after-erasure|b-late|before/u.test(key.text))).toBe(false);
   });
 
-  it("the flag is permanent: a later push of marks, a lift of the pause and a second erasure leave it set", async () => {
+  it("the flag is permanent: a later push of marks, one that names no pause, and a second erasure leave it set", async () => {
     const s = await stores();
+    const tree = treeOf("t-e", "root-1");
     await erase(s, tenant("t-e"), ["root-1"]);
-    const marks = marksKeyOf(space.prefix, treeOf("t-e", "root-1"));
+    const marks = marksKeyOf(space.prefix, tree);
 
-    await s.leases.requestCancel(treeOf("t-e", "root-1"));
-    await s.leases.unpause(treeOf("t-e", "root-1"));
+    await expect(s.leases.requestCancel(tree)).rejects.toBeInstanceOf(ExecutionError.Erased);
+    await pusherOf(s).publishMarks(tree, { isCancelRequested: true });
+    await pusherOf(s).publishMarks(tree, {
+      isCancelRequested: false,
+      hold: { ...HELD, liftAt: 9 },
+    });
     await erase(s, tenant("t-e"), ["root-1"]);
 
-    expect(await s.connection.native.hGet(marks, "e")).toBe("1");
-    expect(await s.connection.native.hGet(marks, "c")).toBe("1");
+    expect(await s.connection.native.hGetAll(marks)).toEqual({ e: "1", c: "1" });
     expect(await s.connection.native.pTTL(marks)).toBe(-1);
   });
 

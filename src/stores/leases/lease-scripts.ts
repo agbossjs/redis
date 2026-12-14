@@ -124,8 +124,10 @@ return floor
  * one escalates the mode while it is paused. The framework's hold (#1458: `ho` epoch, `hr` reason,
  * `hb` build, `ha` raised at, `hl` lift latched at) is cached the same way: a push that names one
  * with an epoch below the cached one is ignored, a push that names none clears it. **An erased tree
- * (`e` = `1`, `ERASE_MARKS`) never gets a reason again** (#1471, decisions 25 & 46): the pause's mode is
- * cached, its free text is not, so a worker thawed after the erasure cannot bring it back. ARGV: the
+ * (`e` = `1`, `ERASE_MARKS`) never gets a reason or a hold again** (#1471, decisions 25 & 46; #1604): the
+ * pause's mode is cached, its free text is not, and the hold block is skipped whole, so a worker thawed
+ * after the erasure cannot bring either back (the database refuses the marks of an erased tree; this is
+ * the cache's own guard for a push already in flight). ARGV: the
  * cancel `1` / `0`, the stop mode (empty: none), the pause mode (empty: none), its reason, the fence
  * (empty: none), the channel, the message, then the hold's five fields (all empty: none).
  */
@@ -135,6 +137,7 @@ local function rank(mode)
   if mode == 'after-step' then return 1 end
   return 0
 end
+local erased = redis.call('HGET', KEYS[1], 'e') == '1'
 if ARGV[1] == '1' then redis.call('HSET', KEYS[1], 'c', '1') end
 if rank(ARGV[2]) > rank(redis.call('HGET', KEYS[1], 's') or '') then
   redis.call('HSET', KEYS[1], 's', ARGV[2])
@@ -150,13 +153,15 @@ else
   local mode = ARGV[3]
   if rank(held) > rank(mode) then mode = held end
   redis.call('HSET', KEYS[1], 'p', mode)
-  if redis.call('HGET', KEYS[1], 'e') == '1' then
+  if erased then
     redis.call('HDEL', KEYS[1], 'r')
   else
     redis.call('HSET', KEYS[1], 'r', ARGV[4])
   end
 end
-if ARGV[8] == '' then
+if erased then
+  -- an erased tree's hold was cleared by ERASE_MARKS: no push brings one back
+elseif ARGV[8] == '' then
   redis.call('HDEL', KEYS[1], 'ho', 'hr', 'hb', 'ha', 'hl')
 else
   local epoch = redis.call('HGET', KEYS[1], 'ho')
@@ -171,12 +176,13 @@ return 1
 `);
 
 /**
- * `markErased` (#1471, decisions 25 & 46): the tree's permanent erasure flag `e` = `1` in the marks hash `KEYS[1]`, and its
- * cached free-text reason `r` dropped, in one step. Run only after the database committed `agboss_tree_fences.erased_at`. The
+ * `markErased` (#1471, decisions 25 & 46; #1604): the tree's permanent erasure flag `e` = `1` in the marks hash `KEYS[1]`, its
+ * cached free-text reason `r` and its cached hold (`ho`, `hr`, `hb`, `ha`, `hl`) dropped, in one step — as the database's
+ * `markErased` clears the pause reason, the pending steer and the hold in one statement. Run only after the database committed `agboss_tree_fences.erased_at`. The
  * flag is never cleared (a repeat sets it again); `PUBLISH_MARKS` and the child queue's `SAVE` read it.
  */
 export const ERASE_MARKS = new RedisScript(`
 redis.call('HSET', KEYS[1], 'e', '1')
-redis.call('HDEL', KEYS[1], 'r')
+redis.call('HDEL', KEYS[1], 'r', 'ho', 'hr', 'hb', 'ha', 'hl')
 return 1
 `);

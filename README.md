@@ -99,11 +99,12 @@ and the free-text reason of a tree's pause in the cached marks (`r`); everything
 token, a count or a time. Erasure by tenant, owner or thread is the core's two phases: the database
 commits `erased_at` first, then
 
-- `RedisExecutionLeaseRepository.markErased` sets the permanent flag `e` in `<prefix>lease-marks:[tenant, root]`
-  and drops the cached reason; the flag is checked by the child queue's save (a late child of an erased
-  tree is refused) and by the push of the marks (a worker thawed after the erasure cannot bring the
-  reason back). It is set whatever the database answered, so a retry after a crash between the two
-  completes. It relies on the durable, no-eviction Redis the start checks require;
+- `RedisExecutionLeaseRepository.markErased` (the core's, after the database's `erased_at`) sets the
+  permanent flag `e` in `<prefix>lease-marks:[tenant, root]` and drops the cached reason and the cached
+  framework hold; the flag is checked by the child queue's save (a late child of an erased tree is
+  refused) and by the push of the marks (a push already in flight caches neither a reason nor a hold;
+  the database refuses a late pause, cancel, stop or hold of an erased tree itself). It is set whatever
+  the database answered, so a retry after a crash between the two completes. It relies on the durable, no-eviction Redis the start checks require;
 - `RedisChildExecutionQueueRepository.eraseData` deletes the rows of the trees the scope reaches, one
   script per tree over the tree's own set of rows — no `SCAN`, no `KEYS`, a number of steps bounded by the
   tree's children;

@@ -168,7 +168,6 @@ export class RedisExecutionLeaseRepository extends ClusterExecutionLeaseReposito
     constructor(connection: RedisConnection, clock: StoreClock, applicationContext: ApplicationContext, executionIds: ExecutionIdStore);
     claimExecutionId(identity: ExecutionIdentity): Promise<boolean>;
     static readonly dataMap: DataMap;
-    markErased(tree: Parameters<ClusterExecutionLeaseRepository["markErased"]>[0]): Promise<boolean>;
     static readonly store: StoreDescriptor;
 }
 

@@ -9,8 +9,7 @@
  *   row of the database's fence only: no key, no field, no message in Redis — its instruction is free text a person
  *   wrote — and a Redis emptied under it loses nothing.
  *
- * The absence of a message is proved by order, never by a wait: a sentinel published on the same channel after the call
- * is received, and a channel delivers in order, so whatever the call published came before it.
+ * The absence of a message is proved by order, never by a wait (`marksMessagesDuring`).
  */
 import { HoldReason, StoreClock, StoreTimeSource } from "@agboss/core";
 import type { SteerRecording } from "@agboss/core";
@@ -18,14 +17,14 @@ import { seconds } from "@agboss/core/units";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import type { RedisConnection } from "../../src/index.js";
 import { RedisExecutionLeaseRepository } from "../../src/index.js";
-import { leaseKeyOf, marksChannelOf, marksKeyOf } from "../../src/stores/leases/lease-keys.js";
+import { leaseKeyOf, marksKeyOf } from "../../src/stores/leases/lease-keys.js";
 import { TestApplicationContext } from "../support/application-context.js";
 import { connectionOf, testKeySpace } from "../support/redis-store.js";
 import { DURABLE_URL } from "../support/server.js";
+import { marksMessagesDuring } from "../support/marks-published.js";
 
 const TREE = { tenantId: "default", rootExecutionId: "root-1" } as const;
 const CLOCK = new StoreClock(StoreTimeSource.Database, { now: () => new Date() });
-const SENTINEL = "sentinel";
 const INSTRUCTION = "steer-canary-7f3a: answer in bullet points";
 
 const recordingOf = (steerId: string): SteerRecording => ({
@@ -56,27 +55,7 @@ describe.skipIf(DURABLE_URL === "")("redis#59: bound cancels and steers on a ser
     return lines.sort();
   };
 
-  /** The messages `act` published on the marks' channel: those received before a sentinel published after it. */
-  const messagesOf = async (act: () => Promise<void>): Promise<string[]> => {
-    const channel = marksChannelOf(space.prefix);
-    const subscriber = connection.subscriber();
-    await subscriber.connect();
-    const messages: string[] = [];
-    let sentinelSeen: () => void = () => undefined;
-    const sentinel = new Promise<void>((resolve) => (sentinelSeen = resolve));
-    await subscriber.subscribe(channel, (message) => {
-      if (message === SENTINEL) sentinelSeen();
-      else messages.push(message);
-    });
-    try {
-      await act();
-      await connection.native.publish(channel, SENTINEL);
-      await sentinel;
-    } finally {
-      await subscriber.close();
-    }
-    return messages;
-  };
+  const messagesOf = (act: () => Promise<void>) => marksMessagesDuring(connection, act);
 
   beforeEach(async () => {
     await space.reset();
