@@ -185,8 +185,15 @@ describe("the erasure of a tenant's, an owner's or a thread's queue rows on Redi
     const { store } = scripted(() => -1);
 
     await expect(store.saveIfAbsent(childOf())).rejects.toBeInstanceOf(ExecutionError.Erased);
-    await expect(store.saveIfAbsent(childOf())).rejects.toMatchObject({
+    await expect(
+      store.saveIfAbsent(childOf({ tenantId: "t-9", rootExecutionId: "root-9" })),
+    ).rejects.toMatchObject({
       code: "execution.erased",
+      scopeKey: "write",
+      tenantId: "t-9",
+      leaseExecutionId: "root-9",
+      rootExecutionId: "root-9",
+      token: 0,
       effect: "saveQueuedChild",
     });
   });

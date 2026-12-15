@@ -5,7 +5,7 @@ import {
   buildFieldsOf,
   eligibilityArgumentsOf,
   ERASED,
-  erasedWriteOf,
+  savedOf,
 } from "../../src/stores/queue/queue-eligibility.js";
 
 /**
@@ -104,18 +104,26 @@ describe("the refusals of a child a save cannot take (#1465, #1471)", () => {
     }
   });
 
-  it("a save into an erased tree is refused as a write of its root: scope, tenant, root, never a business key", () => {
-    const refused = erasedWriteOf(child({ tenantId: "t-9", rootExecutionId: "root-9" }));
-
+  it("SAVE's answer: 1 a saved child, 0 one already there, ERASED (-1, never 0) the refusal", () => {
     expect(ERASED).toBe(-1);
-    expect(refused).toBeInstanceOf(ExecutionError.Erased);
-    expect(refused).toMatchObject({
-      scopeKey: "write",
-      tenantId: "t-9",
-      leaseExecutionId: "root-9",
-      rootExecutionId: "root-9",
-      token: 0,
-      effect: "saveQueuedChild",
-    });
+    expect(savedOf(1, child())).toBe(true);
+    expect(savedOf(0, child())).toBe(false);
+    expect(() => savedOf(ERASED, child())).toThrow(ExecutionError.Erased);
+  });
+
+  it("a save into an erased tree is refused as a write of its root: scope, tenant, root, never a business key", () => {
+    expect.assertions(1);
+    try {
+      savedOf(ERASED, child({ tenantId: "t-9", rootExecutionId: "root-9" }));
+    } catch (error) {
+      expect(error).toMatchObject({
+        scopeKey: "write",
+        tenantId: "t-9",
+        leaseExecutionId: "root-9",
+        rootExecutionId: "root-9",
+        token: 0,
+        effect: "saveQueuedChild",
+      });
+    }
   });
 });
