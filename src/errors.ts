@@ -68,7 +68,7 @@ export interface RedisLeaseKeyConflictErrorOptions {
  * was emptied or replaced and this Redis was not, or two applications share one database or one
  * Redis. Its lease key is a retired or live lease of another execution of the same id, which no
  * take of the new one would ever get (a retired lease is never taken again): the operation fails
- * here instead of waiting for it. Give each application database its own `redisKeyPrefix`, or
+ * here instead of waiting for it. Give each application database its own `keyPrefix`, or
  * empty the keys of the discarded one. Only the id is named, never the key's content.
  */
 export class RedisLeaseKeyConflictError extends AGBossError {
@@ -81,7 +81,7 @@ export class RedisLeaseKeyConflictError extends AGBossError {
   constructor(options: RedisLeaseKeyConflictErrorOptions) {
     const { tenantId, executionId, cause } = options;
     super(
-      `the Redis lease store holds a lease for execution ${executionId} (tenant ${tenantId}) that the id store just handed out as new — the two stores belong to different deployments or databases; give each its own redisKeyPrefix (or empty the Redis keys of the discarded database)`,
+      `the Redis lease store holds a lease for execution ${executionId} (tenant ${tenantId}) that the id store just handed out as new — the two stores belong to different deployments or databases; give each its own keyPrefix (or empty the Redis keys of the discarded database)`,
       { cause },
     );
     this.tenantId = tenantId;
