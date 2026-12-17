@@ -8,6 +8,28 @@ tested against the `@agboss/core@X.Y.Z` on npm. Before 1.0 a minor release may b
 exact public surface is `api/redis.api.md`. Issue numbers are agbossjs/agboss's, pull requests
 this repository's.
 
+## [0.1.3] — 2026-12-17
+
+### Changed
+
+- **On core 0.1.3: a pending steer and a cancel bound to a hold stay the database's** (agbossjs/agboss#1529,
+  agbossjs/agboss#1552, agbossjs/redis#59): `@agboss/core` peer `^0.1.3`. An operator's pending directive
+  (`recordSteer`, `pendingSteerOf`, `claimSteer`, `clearSteer`) is the fence row of the store under
+  `EXECUTION_ID_STORE` only — no key, field or message in Redis, its free text never cached. A cancel bound to a
+  hold's epoch (`requestCancel(tree, transition, { expectedHoldEpoch })`) answers the database's boolean, and only a
+  granted mark is pushed to the cached marks and signalled on `{prefix}lease-marks`. No migration.
+- **A save into an erased tree throws the core's `erasedWriteOf`** (agbossjs/agboss#1599): the child queue's refusal
+  (`ExecutionError.Erased`, writer `saveQueuedChild`) comes from `@agboss/core/stores` instead of a copy restated here. No
+  behaviour change, no migration.
+
+### Fixed
+
+- **An erased tree's cached marks lose the hold too** (agbossjs/agboss#1604, agbossjs/agboss#1601, agbossjs/redis#59):
+  `ERASE_MARKS` drops the cached framework hold (`ho`, `hr`, `hb`, `ha`, `hl`) with the pause reason, and
+  `PUBLISH_MARKS` on an erased tree caches neither a reason nor a hold. The erasure's Redis step is now the
+  core's (`ClusterExecutionLeaseRepository.markErased` calls the coordinator after the database), so it runs
+  once. No migration.
+
 ## [0.1.2] — 2026-12-10
 
 ### Changed — breaking
