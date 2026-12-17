@@ -16,10 +16,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
       - run: node scripts/changelog-assemble.mjs --check
@@ -48,7 +48,7 @@ jobs:
       AGBOSS_REDIS_REPLICA_TEST_URL: redis://localhost:6381
       AGBOSS_REDIS_CRASH_CONTAINER: redis-durable
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # a service container cannot take a command (--appendonly yes): the servers start here,
       # booting while the install runs; the crash test kills and restarts redis-durable itself
@@ -67,13 +67,13 @@ jobs:
         run: echo "sha=$(node -p "require('./.agboss-version.json').frameworkSha")" >> "$GITHUB_OUTPUT"
 
       - name: Check out agbossjs/agboss at the pinned SHA
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: agbossjs/agboss
           ref: ${{ steps.pin.outputs.sha }}
           path: .agboss-source
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           cache: npm
@@ -124,7 +124,7 @@ jobs:
       AGBOSS_REDIS_TEST_URL: redis://localhost:6379
       AGBOSS_FAULT_SHARD: ${{ matrix.shard }}/2
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Start Redis 7 (a durable primary)
         run: |
@@ -137,13 +137,13 @@ jobs:
         run: echo "sha=$(node -p "require('./.agboss-version.json').frameworkSha")" >> "$GITHUB_OUTPUT"
 
       - name: Check out agbossjs/agboss at the pinned SHA
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: agbossjs/agboss
           ref: ${{ steps.pin.outputs.sha }}
           path: .agboss-source
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           cache: npm
@@ -186,7 +186,7 @@ jobs:
       AGBOSS_REDIS_WEAK_TEST_URL: redis://localhost:6380
       AGBOSS_REDIS_REPLICA_TEST_URL: redis://localhost:6381
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Start Redis 7 (durable on 6379, defaults on 6380, a replica on 6381)
         run: |
@@ -203,13 +203,13 @@ jobs:
         run: echo "sha=$(node -p "require('./.agboss-version.json').frameworkSha")" >> "$GITHUB_OUTPUT"
 
       - name: Check out agbossjs/agboss at the pinned SHA
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: agbossjs/agboss
           ref: ${{ steps.pin.outputs.sha }}
           path: .agboss-source
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           cache: npm
@@ -241,7 +241,7 @@ jobs:
       # tests restores nothing, so that run is cold — an incremental run trusts results for tests
       # it sees by name only and has kept stale ones (agbossjs/agboss#1213)
       - name: Restore the shard's last mutation run
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: reports/stryker-incremental-${{ matrix.shard }}.json
           key: stryker-${{ matrix.shard }}-${{ hashFiles('stryker.config.mjs', 'scripts/mutation-shards.mjs', 'vitest.mutation.config.ts') }}-${{ github.sha }}
@@ -257,7 +257,7 @@ jobs:
         run: node scripts/stryker-timeouts.mjs --rerun reports/mutation/${{ matrix.shard }}.json
 
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: mutation-report-${{ matrix.shard }}
           path: reports/mutation/
