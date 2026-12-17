@@ -8,8 +8,8 @@ import {
   StoreTimeSource,
   type ExecutionLeaseRepository,
 } from "@agboss/core";
-import { SqliteConnection } from "@agboss/core/stores";
-import type { ContractTarget, StoreInstanceContext } from "@agboss/core/testing/contracts";
+import { dataMapOf, SqliteConnection } from "@agboss/core/stores";
+import type { ContractTarget, RawRow, StoreInstanceContext } from "@agboss/core/testing/contracts";
 import { RedisConnection, RedisExecutionLeaseRepository } from "../../src/index.js";
 import { TestApplicationContext } from "./application-context.js";
 import { DURABLE_URL } from "./server.js";
@@ -62,6 +62,33 @@ export class SharedKeptIds extends SqliteExecutionLeaseRepository {
   follow(clock: StoreClock): void {
     this.#followed.current =
       clock.source === StoreTimeSource.Test ? clock : new StoreClock(StoreTimeSource.Test);
+  }
+
+  /**
+   * Every row of the collections the durable lease store declares (its data map), read from the file and never through a
+   * store (agbossjs/redis#59, #1596): the rows the Redis lease store hands to the database — the tree fences with an
+   * erasure's marks and an operator's pending directive, the erasure's jobs and blocks, the mirrored leases, the kept ids —
+   * which Redis never holds. Each table a collection, every column, a `null` as the empty text. The file's other tables
+   * (the status history its transitions write, the actor index) are the record stores' collections, which this set does
+   * not list: their erasure is proved by those stores' own targets.
+   */
+  databaseRows(): readonly RawRow[] {
+    const database = this.connection.database;
+    const tables = Object.keys(dataMapOf(SharedKeptIds)?.collections ?? {});
+    return tables.flatMap((table) =>
+      database
+        .prepare(`SELECT * FROM "${table}"`)
+        .all()
+        .map((row) => ({
+          collection: table,
+          cells: Object.fromEntries(
+            Object.entries(row).map(([column, value]) => [
+              column,
+              value === null ? "" : String(value),
+            ]),
+          ),
+        })),
+    );
   }
 
   /** Closes the file and removes it. */

@@ -149,8 +149,9 @@ export class RedisClusterCoordinator implements ClusterLeaseCoordinator {
 
   /**
    * The tree's permanent erasure flag `e` (#1471, decisions 25 & 46), set only after the database's `erased_at` is
-   * committed (the caller's order): from then on `publishMarks` never writes the pause's free-text reason again and a
-   * child of the tree is no longer queued. Clears the cached reason. A repeat sets it again.
+   * committed (`ClusterExecutionLeaseRepository.markErased` calls it after the database, #1601): from then on
+   * `publishMarks` never writes the pause's free-text reason nor a hold again and a child of the tree is no longer
+   * queued. Clears the cached reason and hold (#1604). A repeat sets it again.
    */
   async markErased(tree: ExecutionTree): Promise<void> {
     await runScript(

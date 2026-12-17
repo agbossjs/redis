@@ -7,6 +7,7 @@ import type { RedisConnection } from "../../src/index.js";
 import { RedisExecutionLeaseRepository } from "../../src/index.js";
 import { redisStore, testKeySpace, type SharedKeptIds } from "../support/redis-store.js";
 import { DURABLE_URL } from "../support/server.js";
+import { marksPublishedDuring } from "../support/marks-published.js";
 
 /**
  * #1321e (D6) — the core's cluster lease contract on Redis, beside the database's lease store (the
@@ -71,6 +72,8 @@ describe.skipIf(DURABLE_URL === "")("the cluster lease contract on Redis", () =>
           cuttableDatabase(database, () => isDatabaseDown),
         ),
         database,
+        // read at the server: the messages naming the tree on the marks' channel (#1596)
+        marksPublishedDuring: (tree, act) => marksPublishedDuring(connection, tree, act),
         outage: {
           cluster: (isDown) => {
             isClusterDown = isDown;

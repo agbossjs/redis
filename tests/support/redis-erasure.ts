@@ -40,7 +40,8 @@ async function rawRowsOf(connection: RedisConnection): Promise<readonly RawRow[]
 
 /**
  * The erasure contract's target for Redis (agbossjs/agboss#1472): the lease store and the child queue over one key space, the
- * lease store beside the database's (the core's SQLite) it mirrors into; the fencing contracts are not here. Needs a durable
+ * lease store beside the database's (the core's SQLite) it mirrors into, whose rows are swept with the keys
+ * (agbossjs/redis#59, #1596: the core declares that store's data map beside Redis's, `databaseDataMap()`); the fencing contracts are not here. Needs a durable
  * server with no eviction: under `RedisDurabilityOptOut` the flag `e` is outside the guarantee (decision 46).
  */
 export const redisErasure = (space: TestKeySpace): ErasureContractTarget => ({
@@ -59,7 +60,7 @@ export const redisErasure = (space: TestKeySpace): ErasureContractTarget => ({
           new RecordingLogger(),
         ),
       },
-      rawRows: () => rawRowsOf(connection),
+      rawRows: async () => [...(await rawRowsOf(connection)), ...space.keptIds.databaseRows()],
     };
   },
 });
