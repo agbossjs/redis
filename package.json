@@ -1,7 +1,7 @@
 {
   "name": "@agboss/redis",
   "version": "0.1.3",
-  "description": "Redis coordination stores for AGBoss HarnessDSL: execution leases (fencing epochs on the server's clock), the child queue and rate limits shared by application instances on one durable primary (appendonly yes, appendfsync always, noeviction); threads, records and fenced effects stay in PostgreSQL or MongoDB.",
+  "description": "Redis coordination stores for AGBoss AI agents in TypeScript: execution leases timed by the Redis server clock, the child execution queue and provider rate limits shared by application instances on one durable Redis primary; fenced effects, records and threads stay in PostgreSQL or MongoDB.",
   "type": "module",
   "license": "Apache-2.0",
   "publishConfig": {
