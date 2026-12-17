@@ -4,7 +4,7 @@ Redis coordination stores for [AGBoss](https://github.com/agbossjs/agboss) — H
 language for agent harnesses, embedded in TypeScript and compiled to LangGraph: execution leases, the
 child queue and provider rate limits shared by several application instances on one durable Redis.
 
-**Version 0.1.3 · Released 2026-12-16 · Maintained by [Pavel Ravvich](https://github.com/PavelRavvich)** · [What changed in 0.1.3](https://github.com/agbossjs/redis/blob/main/CHANGELOG.md)
+**Version 0.1.3 · Released 2026-12-17 · Maintained by [Pavel Ravvich](https://github.com/PavelRavvich)** · [What changed in 0.1.3](https://github.com/agbossjs/redis/blob/main/CHANGELOG.md)
 
 ## What does @agboss/redis do?
 
