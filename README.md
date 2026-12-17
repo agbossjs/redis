@@ -19,7 +19,8 @@ execution ids and the A2A tasks stay in PostgreSQL (`@agboss/postgres`) or Mongo
 
 `@agboss/redis` 0.1.3 implements three of the core's infrastructure store contracts and never changes
 them. Every atomic operation of a store is one Lua script, run on the server to its end;
-`REDIS_COORDINATION_STORES` lists the three stores in this order:
+`REDIS_COORDINATION_STORES` lists the three, in this order: `RedisExecutionLeaseRepository`,
+`RedisChildExecutionQueueRepository` and `RedisRateLimitRepository`:
 
 | Contract                        | Store                                | How it maps to Redis                                                                                                                                                                                                                                                |
 | ------------------------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -35,12 +36,13 @@ write's own transaction can do that, and a Redis key is never in that transactio
 `@agboss/redis` has no fenced-effect, outbound-call or audit-log store, by design. The audit log and
 the A2A tasks are records and stay with the durable rows: a lost A2A task would let a resent
 `messageId` start a second execution. An application that serves A2A (`@A2AEndpoint`) on Redis leases
-lists `PostgresA2ATaskRepository` or `MongoA2ATaskRepository`; the in-memory default is refused at
-assembly (`[a2a.task-store-not-shared]`).
+keeps its tasks in the `@DatabaseStorage` driver's `PostgresA2ATaskRepository` or
+`MongoA2ATaskRepository`; an A2A task store its instances do not share, such as the in-memory
+default, is refused at assembly (`[a2a.task-store-not-shared]`).
 
 ## How do Redis leases stay safe beside PostgreSQL or MongoDB?
 
-`@agboss/redis` splits a lease between two stores (D6, agbossjs/agboss#1321e), so Redis leases beside
+`@agboss/redis` splits a lease between two stores (D6, agbossjs/agboss#1321, part e), so Redis leases beside
 a PostgreSQL, MongoDB or SQLite database are a supported layout, not a mismatch
 ([`tests/layout/store-layout.test.ts`](https://github.com/agbossjs/redis/blob/main/tests/layout/store-layout.test.ts)
 assembles one and expects no `[application.store-backend-mismatch]`):
@@ -73,7 +75,7 @@ The package passes the core's `executionLeaseClusterContract`
 A flush, a restore from an old snapshot or a failover to a stale replica restarts a tree's counter.
 With `@agboss/redis` such a Redis never hands out a stale token: the database row refuses the take, the
 take is given back, the `RAISE_EPOCH` script lifts the counter to at least the row's token (never
-lowering it) and the take is asked again — three times (`CATCH_UP_ATTEMPTS` in the core). A Redis that
+lowering it) and the take is asked again — at most three takes in all (`CATCH_UP_ATTEMPTS` in the core). A Redis that
 stays behind fails the call closed with `StoreError.ClusterLeaseBehind`
 (`store.cluster-lease-behind`), and nothing is handed out.
 
@@ -130,7 +132,7 @@ export const driver = RedisDriver({
 execution ids come from the durable store under `EXECUTION_ID_STORE`, so a database emptied or
 replaced under a Redis that was not — or two applications with their own databases under one prefix
 on one Redis — hands out an id whose lease key already exists. Its claim fails with
-`RedisLeaseKeyConflictError` (`redis.lease-key-conflict`, naming the id only). Give each database its
+`RedisLeaseKeyConflictError` (`redis.lease-key-conflict`, naming the tenant and execution id only, never the key's content). Give each database its
 own `keyPrefix`, or empty the keys of the discarded one.
 
 ## Which Redis server settings does @agboss/redis require?
@@ -209,7 +211,8 @@ child queue use the framework's `Clock`, as their contracts say: rate-limit slot
 
 In `@agboss/redis`, `RedisConnection` holds one [node-redis](https://github.com/redis/node-redis)
 client (`@redis/client`) per application instance and decides how a lost connection is retried, at
-start and after
+start and after: a server that is down fails the start quickly, and a connection lost later is
+retried until it returns
 ([`src/connection/redis-connection.ts`](https://github.com/agbossjs/redis/blob/main/src/connection/redis-connection.ts)):
 
 - **At start** it connects and runs the checks; a server that is down fails the start after
@@ -282,13 +285,18 @@ npm run test:crash                                           # kills the test se
 
 ### What do the test suites prove?
 
-| Suite                                                                                                                                | What it proves                                                                                                              |
-| ------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------- |
-| [`tests/contracts/store-conformance.test.ts`](https://github.com/agbossjs/redis/blob/main/tests/contracts/store-conformance.test.ts) | the core's `storeConformance` on the three stores, with the interleaving explorer on the leases (`depth: 8`, `walks: 200`)  |
-| [`tests/contracts/sabotage.test.ts`](https://github.com/agbossjs/redis/blob/main/tests/contracts/sabotage.test.ts)                   | the suites bite: leases on the caller's clock, or a take made of a read and a write, fail them                              |
-| [`tests/faults/`](https://github.com/agbossjs/redis/tree/main/tests/faults)                                                          | the core's fault suite with the Redis queue and rate limits beside the core's SQLite fencing set                            |
-| [`tests/crash/`](https://github.com/agbossjs/redis/tree/main/tests/crash)                                                            | `docker kill -s KILL` on the server: with the required settings every epoch survives; opted out, an epoch is granted twice  |
-| [`tests/layout/`](https://github.com/agbossjs/redis/tree/main/tests/layout)                                                          | Redis's cluster storage beside a SQLite database assembles; the ids are kept under `EXECUTION_ID_STORE` on a real container |
+Each `@agboss/redis` suite below runs against a real Redis in CI. Together they show that the three
+stores pass the core's contracts and interleaving explorer, that those suites catch a broken store,
+that the stores survive the core's fault scenarios and a killed server with the required settings,
+and that the Redis-plus-database layout assembles.
+
+| Suite                                                                                                                                | What it proves                                                                                                                               |
+| ------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`tests/contracts/store-conformance.test.ts`](https://github.com/agbossjs/redis/blob/main/tests/contracts/store-conformance.test.ts) | the core's `storeConformance` on the three stores, with the interleaving explorer on the leases (`depth: 8`, `walks: 200`)                   |
+| [`tests/contracts/sabotage.test.ts`](https://github.com/agbossjs/redis/blob/main/tests/contracts/sabotage.test.ts)                   | the suites bite: leases on the caller's clock, or a take made of a read and a write, fail them                                               |
+| [`tests/faults/`](https://github.com/agbossjs/redis/tree/main/tests/faults)                                                          | the core's fault suite with the Redis queue and rate limits beside the core's SQLite fencing set                                             |
+| [`tests/crash/`](https://github.com/agbossjs/redis/tree/main/tests/crash)                                                            | `docker kill -s KILL` on the server: with the required settings every epoch survives; opted out, an epoch is granted twice                   |
+| [`tests/layout/`](https://github.com/agbossjs/redis/tree/main/tests/layout)                                                          | Redis's cluster storage beside a SQLite database assembles; the ids are kept under `EXECUTION_ID_STORE` in a real application's DI container |
 
 ## Which licence covers @agboss/redis?
 

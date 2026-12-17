@@ -51,7 +51,7 @@ describe.skipIf(DURABLE_URL === "")("agbossjs/agboss#923: a lease key of another
     const refused = await fresh.claimExecutionId(identity).catch((error: unknown) => error);
     expect(refused).toBeInstanceOf(RedisLeaseKeyConflictError);
     expect(refused).toMatchObject({ code: "redis.lease-key-conflict", ...identity });
-    expect(String(refused)).toContain("redisKeyPrefix");
+    expect(String(refused)).toContain("keyPrefix");
     expect(await fresh.acquire(identity.tenantId, identity.executionId, LEASE)).toBeUndefined();
   });
 
