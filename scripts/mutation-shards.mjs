@@ -75,6 +75,8 @@ export const SHARDS = {
       "src/connection/driver-settings.ts",
       "src/driver.ts",
       "src/connection/close-bounded.ts",
+      "src/connection/connect-bounded.ts",
+      "src/connection/timed-client.ts",
       "src/connection/heartbeat.ts",
       "src/connection/redis-connection.ts",
     ],

@@ -158,6 +158,17 @@ describe("the client of a connection", () => {
     expectTypeOf<NodeRedisClient>().toExtend<RedisClient>();
     const connection = new RedisConnection({ url: URL });
 
-    expect(connection.client).toBe(connection.native);
+    // the interface is the native client behind the command timeout's mapping (#928)
+    expect(connection.client).not.toBe(connection.native);
+    expect(Object.keys(connection.client).sort()).toEqual([
+      "del",
+      "eval",
+      "evalSha",
+      "exists",
+      "get",
+      "hGetAll",
+      "ping",
+      "zRem",
+    ]);
   });
 });

@@ -127,3 +127,31 @@ export class RedisConnectionClosedError extends AGBossError {
     super("the Redis connection is closed: no new client is handed out");
   }
 }
+
+/** What `RedisConnectTimeoutError` takes: the bound that passed, in ms. */
+export interface RedisConnectTimeoutErrorOptions {
+  readonly timeout: number;
+  readonly cause?: unknown;
+}
+
+/**
+ * The server accepted the connection and never finished the handshake (agbossjs/agboss#928): a
+ * frozen server or a black-holed network. `connect()` gave up after the command timeout and the
+ * client was destroyed. Nothing was sent that matters, so the outcome is known: an ordinary error,
+ * not a `StoreError.CallTimeout`.
+ */
+export class RedisConnectTimeoutError extends AGBossError {
+  static override readonly code = "redis.connect-timeout" as const;
+  declare readonly code: typeof RedisConnectTimeoutError.code;
+  override name = "RedisConnectTimeoutError";
+  /** The bound that passed, in ms. */
+  readonly timeout: number;
+
+  constructor(options: RedisConnectTimeoutErrorOptions) {
+    super(
+      `the Redis server did not finish the connection within ${String(options.timeout)} ms (commandTimeout): the client was destroyed`,
+      { cause: options.cause },
+    );
+    this.timeout = options.timeout;
+  }
+}
