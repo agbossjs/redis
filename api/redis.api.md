@@ -41,6 +41,9 @@ export const DEFAULT_KEY_PREFIX = "agboss:";
 export const DEFAULT_WATCH_LIVENESS_SECONDS = 10;
 
 // @public
+export const MAX_WATCH_LIVENESS_SECONDS = 3600;
+
+// @public
 export const REDIS_COORDINATION_STORES: readonly [typeof RedisExecutionLeaseRepository, typeof RedisChildExecutionQueueRepository, typeof RedisRateLimitRepository];
 
 // @public

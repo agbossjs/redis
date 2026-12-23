@@ -14,6 +14,7 @@ export { RedisDriver, type RedisDriverOptions, type RedisDriverTimeouts } from "
 export {
   DEFAULT_KEY_PREFIX,
   DEFAULT_WATCH_LIVENESS_SECONDS,
+  MAX_WATCH_LIVENESS_SECONDS,
   type RedisConnectionSettings,
 } from "./connection/settings.js";
 export { RedisDurabilityOptOut, type RedisDurability } from "./connection/durability.js";
