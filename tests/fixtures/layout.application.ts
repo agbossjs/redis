@@ -45,6 +45,7 @@ export class EchoWorkflowFinish {}
   name: "echo-workflow",
   version: "1.0.0",
   historyTtl: Ttl.Forever,
+  runTtl: hours(24),
   flow: [onStart(EchoWorkflowStart).toFinish(EchoWorkflowFinish)],
 })
 export class EchoWorkflow {}
