@@ -50,6 +50,9 @@ export const MAX_COMMAND_TIMEOUT = 30000;
 export const MIN_COMMAND_TIMEOUT = 100;
 
 // @public
+export const MAX_WATCH_LIVENESS_SECONDS = 3600;
+
+// @public
 export const REDIS_COORDINATION_STORES: readonly [typeof RedisExecutionLeaseRepository, typeof RedisChildExecutionQueueRepository, typeof RedisRateLimitRepository];
 
 // @public

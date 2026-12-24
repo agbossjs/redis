@@ -4,11 +4,25 @@
  * value the watch cannot run on is a `RedisSettingsError` naming the field, not a watch that fails later.
  */
 import { describe, expect, it } from "vitest";
-import { RedisConnection, RedisSettingsError } from "../../src/index.js";
+import {
+  MAX_WATCH_LIVENESS_SECONDS,
+  RedisConnection,
+  RedisSettingsError,
+} from "../../src/index.js";
 import { revealing } from "../support/application-context.js";
 
 const URL = "redis://app:secret@cache:6379/0";
-const REFUSED = [0, 1, -1, 2.5, Number.NaN, Number.POSITIVE_INFINITY];
+const REFUSED = [
+  0,
+  1,
+  -1,
+  2.5,
+  Number.NaN,
+  Number.POSITIVE_INFINITY,
+  MAX_WATCH_LIVENESS_SECONDS + 1,
+  2_147_484,
+  Number.MAX_SAFE_INTEGER,
+];
 
 describe("agbossjs/agboss#1029: the watch's liveness bound in a settings object", () => {
   it.each(REFUSED)(
@@ -18,16 +32,19 @@ describe("agbossjs/agboss#1029: the watch's liveness bound in a settings object"
         RedisSettingsError,
       );
       expect(() => new RedisConnection({ url: URL, watchLivenessSeconds: value })).toThrow(
-        /watchLivenessSeconds must be a whole number of at least 2/,
+        /watchLivenessSeconds must be a whole number of at least 2 and at most 3600/,
       );
     },
   );
 
-  it.each([2, 10])("AC1: watchLivenessSeconds { %s } is accepted", async (value) => {
-    const connection = new RedisConnection({ url: URL, watchLivenessSeconds: value });
-    expect(connection).toBeInstanceOf(RedisConnection);
-    await connection.onDestroy();
-  });
+  it.each([2, 10, MAX_WATCH_LIVENESS_SECONDS])(
+    "AC1: watchLivenessSeconds { %s } is accepted",
+    async (value) => {
+      const connection = new RedisConnection({ url: URL, watchLivenessSeconds: value });
+      expect(connection).toBeInstanceOf(RedisConnection);
+      await connection.onDestroy();
+    },
+  );
 
   it("AC1: no bound set is accepted (the default)", async () => {
     const connection = new RedisConnection({ url: URL });
@@ -47,5 +64,17 @@ describe("agbossjs/agboss#1029: the watch's liveness bound in a settings object"
     expect(() => new RedisConnection(resolved(2500))).toThrow(
       /watchLivenessSeconds must be a whole number of at least 2/,
     );
+    expect(() => new RedisConnection(resolved(3_601_000))).toThrow(/at most 3600, got 3601/);
+    expect(() => new RedisConnection(resolved(2_147_484_000))).toThrow(RedisSettingsError);
+  });
+
+  it("AC1: the documented maximum is accepted on the driver path", async () => {
+    const connection = new RedisConnection({
+      kind: "redis",
+      url: revealing(URL),
+      watchLiveness: 3_600_000,
+    });
+    expect(connection.watchLivenessSeconds).toBe(3600);
+    await connection.onDestroy();
   });
 });

@@ -17,6 +17,7 @@ export {
   MAX_COMMAND_TIMEOUT,
   MIN_COMMAND_TIMEOUT,
   DEFAULT_WATCH_LIVENESS_SECONDS,
+  MAX_WATCH_LIVENESS_SECONDS,
   type RedisConnectionSettings,
 } from "./connection/settings.js";
 export { RedisDurabilityOptOut, type RedisDurability } from "./connection/durability.js";
