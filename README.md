@@ -115,16 +115,16 @@ export const driver = RedisDriver({
   url: secret("REDIS_URL"), // redis://user:password@host:6379/0, read once at start, never printed
   keyPrefix: "orders:", // default "agboss:"; or env("REDIS_KEY_PREFIX"), read once at start
   durabilityOptOut: RedisDurabilityOptOut.AcknowledgedWritesMayBeLost, // only this value, or none
-  timeouts: { watchLiveness: sec(10) }, // the child queue's watch: 10 s by default, at least 2 s
+  timeouts: { watchLiveness: sec(10) }, // the child queue's watch: 10 s by default, 2 s to 3600 s
 });
 ```
 
-| Option             | Default              | Rule                                                                                           |
-| ------------------ | -------------------- | ---------------------------------------------------------------------------------------------- |
-| `url`              | —                    | a `secret(…)`; an empty value is `RedisSettingsError`                                          |
-| `keyPrefix`        | `"agboss:"`          | `DEFAULT_KEY_PREFIX`; an empty prefix is `RedisSettingsError`                                  |
-| `durabilityOptOut` | none                 | only `RedisDurabilityOptOut.AcknowledgedWritesMayBeLost` (`"acknowledged-writes-may-be-lost"`) |
-| `timeouts`         | `watchLiveness` 10 s | `DEFAULT_WATCH_LIVENESS_SECONDS`; a whole number of seconds of at least 2, in `Milliseconds`   |
+| Option             | Default              | Rule                                                                                                         |
+| ------------------ | -------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `url`              | —                    | a `secret(…)`; an empty value is `RedisSettingsError`                                                        |
+| `keyPrefix`        | `"agboss:"`          | `DEFAULT_KEY_PREFIX`; an empty prefix is `RedisSettingsError`                                                |
+| `durabilityOptOut` | none                 | only `RedisDurabilityOptOut.AcknowledgedWritesMayBeLost` (`"acknowledged-writes-may-be-lost"`)               |
+| `timeouts`         | `watchLiveness` 10 s | `DEFAULT_WATCH_LIVENESS_SECONDS`; whole seconds, 2 to 3600 (`MAX_WATCH_LIVENESS_SECONDS`), in `Milliseconds` |
 
 ### Why does each database need its own key prefix?
 
@@ -228,7 +228,7 @@ retried until it returns
 
 A half-open TCP connection behind a NAT or a load balancer sends no FIN and no RST: the child queue's
 wake-ups just stop (agbossjs/agboss#789). `@agboss/redis` notices it within `timeouts.watchLiveness`
-(10 s by default, at least 2 s): the subscriber runs a `PING` every half of the bound and expects the
+(10 s by default, 2 s to 3600 s: a longer bound overflows a Node timer and is a `RedisSettingsError`): the subscriber runs a `PING` every half of the bound and expects the
 answer within the other half. A connection that does not answer is destroyed,
 `child-queue.watch-connection-lost` is logged at `warn`, and a new subscriber subscribes after 1 s and
 wakes the claimers once, so a child queued during the gap waits for neither the sweep nor the next
