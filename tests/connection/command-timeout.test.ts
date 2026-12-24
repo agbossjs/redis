@@ -30,7 +30,7 @@ const timedClientOf = (client: RedisClient, timeout: number): RedisClient =>
 
 /** A client whose every command rejects with `error`. */
 const failing = (error: unknown): RedisClient => {
-  const fail = (): Promise<never> => Promise.reject(error as Error);
+  const fail = (): Promise<never> => Promise.reject(error);
   return {
     evalSha: fail,
     eval: fail,
