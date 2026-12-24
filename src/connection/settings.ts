@@ -22,6 +22,15 @@ export interface RedisConnectionSettings {
    * (agbossjs/agboss#1029), as in the driver.
    */
   readonly watchLivenessSeconds?: number;
+  /**
+   * How long one command, a script included, may wait for its answer, in whole milliseconds
+   * (agbossjs/agboss#928; default `DEFAULT_COMMAND_TIMEOUT`, 10 000; `MIN_COMMAND_TIMEOUT` to
+   * `MAX_COMMAND_TIMEOUT`): a command past it fails as `StoreError.CallTimeout` (`store.call-timeout`,
+   * source `Command`) — its outcome is unknown. It also bounds the first connect (`RedisConnectTimeoutError`).
+   * Another value (0, a negative or a fractional number) is a `RedisSettingsError` at construction,
+   * as in the driver.
+   */
+  readonly commandTimeout?: number;
 }
 
 /** The prefix of every key when the settings name none. */
@@ -52,5 +61,31 @@ export function checkedWatchLivenessOf(seconds: number | undefined): number | un
     return seconds;
   throw new RedisSettingsError({
     message: `watchLivenessSeconds must be a whole number of at least 2 and at most ${String(MAX_WATCH_LIVENESS_SECONDS)}, got ${String(seconds)}`,
+  });
+}
+
+/**
+ * How long a command may wait for its answer when the driver gives no `commandTimeout`
+ * (agbossjs/agboss#928): a quiet server fails the call within it instead of holding the step.
+ */
+export const DEFAULT_COMMAND_TIMEOUT = 10_000;
+
+/** The range of a command timeout, in ms: below it nothing could finish, above it the framework's bound fires first. */
+export const MIN_COMMAND_TIMEOUT = 100;
+export const MAX_COMMAND_TIMEOUT = 30_000;
+
+/**
+ * `value` when it is a whole number of ms from `MIN_COMMAND_TIMEOUT` to `MAX_COMMAND_TIMEOUT`, else
+ * `RedisSettingsError` naming `commandTimeout` (agbossjs/agboss#928): 0 would wait forever, and the
+ * stores never do.
+ */
+export function checkedCommandTimeoutOf(value: number | undefined): number | undefined {
+  if (
+    value === undefined ||
+    (Number.isInteger(value) && value >= MIN_COMMAND_TIMEOUT && value <= MAX_COMMAND_TIMEOUT)
+  )
+    return value;
+  throw new RedisSettingsError({
+    message: `commandTimeout must be a whole number of milliseconds from ${String(MIN_COMMAND_TIMEOUT)} to ${String(MAX_COMMAND_TIMEOUT)}, got ${String(value)}`,
   });
 }

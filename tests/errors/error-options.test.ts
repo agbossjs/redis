@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import * as entry from "../../src/index.js";
 
 const FIXTURES: Readonly<Record<string, object>> = {
+  RedisConnectTimeoutError: { timeout: 10_000 },
   RedisDeploymentError: { problems: ["a replica"] },
   RedisDurabilityError: { problems: ["appendonly is no"] },
   RedisLeaseKeyConflictError: { tenantId: "acme", executionId: "e-1" },

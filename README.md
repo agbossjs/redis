@@ -115,16 +115,16 @@ export const driver = RedisDriver({
   url: secret("REDIS_URL"), // redis://user:password@host:6379/0, read once at start, never printed
   keyPrefix: "orders:", // default "agboss:"; or env("REDIS_KEY_PREFIX"), read once at start
   durabilityOptOut: RedisDurabilityOptOut.AcknowledgedWritesMayBeLost, // only this value, or none
-  timeouts: { watchLiveness: sec(10) }, // the child queue's watch: 10 s by default, 2 s to 3600 s
+  timeouts: { watchLiveness: sec(10), commandTimeout: sec(10) }, // the watch: 10 s by default, 2 s to 3600 s; a command: 10 s by default, 100 ms to 30 s
 });
 ```
 
-| Option             | Default              | Rule                                                                                                         |
-| ------------------ | -------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `url`              | —                    | a `secret(…)`; an empty value is `RedisSettingsError`                                                        |
-| `keyPrefix`        | `"agboss:"`          | `DEFAULT_KEY_PREFIX`; an empty prefix is `RedisSettingsError`                                                |
-| `durabilityOptOut` | none                 | only `RedisDurabilityOptOut.AcknowledgedWritesMayBeLost` (`"acknowledged-writes-may-be-lost"`)               |
-| `timeouts`         | `watchLiveness` 10 s | `DEFAULT_WATCH_LIVENESS_SECONDS`; whole seconds, 2 to 3600 (`MAX_WATCH_LIVENESS_SECONDS`), in `Milliseconds` |
+| Option             | Default                                     | Rule                                                                                                                                                                                                                                        |
+| ------------------ | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `url`              | —                                           | a `secret(…)`; an empty value is `RedisSettingsError`                                                                                                                                                                                       |
+| `keyPrefix`        | `"agboss:"`                                 | `DEFAULT_KEY_PREFIX`; an empty prefix is `RedisSettingsError`                                                                                                                                                                               |
+| `durabilityOptOut` | none                                        | only `RedisDurabilityOptOut.AcknowledgedWritesMayBeLost` (`"acknowledged-writes-may-be-lost"`)                                                                                                                                              |
+| `timeouts`         | `watchLiveness` 10 s, `commandTimeout` 10 s | `DEFAULT_WATCH_LIVENESS_SECONDS`; whole seconds, 2 to 3600 (`MAX_WATCH_LIVENESS_SECONDS`), in `Milliseconds`; `DEFAULT_COMMAND_TIMEOUT`, a whole number of ms from `MIN_COMMAND_TIMEOUT` (100) to `MAX_COMMAND_TIMEOUT` (30 000), 0 refused |
 
 ### Why does each database need its own key prefix?
 
@@ -197,6 +197,21 @@ it runs. So in `@agboss/redis` every write that fails after it was sent rejects 
 | `ErrorReply` of `NOSCRIPT`, `BUSY`, `LOADING`, `READONLY`, `MASTERDOWN`, `NOAUTH`, `NOPERM`, `CLUSTERDOWN`, `NOREPLICAS` before the script ran                                                       | known: refused                                             |
 | the same words from inside a script (the reply ends `script: <sha>, on @user_script:<line>.`), `OOM`, `WRONGTYPE`, any other `ERR`                                                                   | unknown: an earlier command of the script may have written |
 | a closed socket, `ECONNRESET`, `EPIPE`, `ETIMEDOUT`, a socket timeout, any other Node system, TLS or stream error, any other error class, a value that is no `Error`                                 | unknown                                                    |
+
+## What happens when Redis never answers a command?
+
+Every command and script of the stores rejects after the command timeout
+(`timeouts.commandTimeout`, a whole number of ms from 100 to 30 000, 10 000 by default; 0, a negative
+or a fractional number is a `RedisSettingsError` at start, agbossjs/agboss#928) — a command still
+waiting for a reconnect and one already sent to a frozen server alike. It rejects with
+`StoreError.CallTimeout` (`store.call-timeout`, `source: Command`, the driver's error as `cause`),
+a read as a write: the outcome is unknown, so a step under a lease hands the tree over and the next
+holder reconciles. When nothing at all was answered since the timed-out command was issued, the connection is taken for
+dead and replaced: the client's other waiting commands reject, and the next ones run on the new connection. `connect()` is bounded by the same time: a server that accepts the connection and
+never finishes the handshake rejects with `RedisConnectTimeoutError` (`redis.connect-timeout`) and the
+client is destroyed. node-redis's per-command timeout reaches a command already sent only with
+`rejectInFlight`, an `@experimental` option of `@redis/client` 6.4, so the dependency is pinned to
+`~6.4.0`; a bump is a reviewed change that re-runs `tests/connection/command-timeout.test.ts`.
 
 ## How does @agboss/redis handle time?
 

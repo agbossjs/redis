@@ -9,6 +9,9 @@ import {
 import { CLUSTER_SETTINGS, type OnAbandon, type ResolvedSettings } from "@agboss/core/stores";
 import { createClient } from "@redis/client";
 import type { NodeRedisClient, RedisClient } from "./redis-client.js";
+import { connectBounded } from "./connect-bounded.js";
+import { DeadSocketWatch } from "./dead-socket.js";
+import { timedClientOf } from "./timed-client.js";
 import { closeBounded, destroyed } from "./close-bounded.js";
 import { RedisConnectionClosedError, RedisSettingsError } from "../errors.js";
 import {
@@ -21,7 +24,9 @@ import {
 import { requireOnePrimary, topologyOfServer, type RedisTopology } from "./deployment.js";
 import { settingsOfResolved } from "./driver-settings.js";
 import {
+  checkedCommandTimeoutOf,
   checkedWatchLivenessOf,
+  DEFAULT_COMMAND_TIMEOUT,
   DEFAULT_KEY_PREFIX,
   DEFAULT_WATCH_LIVENESS_SECONDS,
   type RedisConnectionSettings,
@@ -76,20 +81,30 @@ type ReconnectStrategy = (retries: number, cause: Error) => number | Error;
 
 /**
  * A client of `url`: parsed here, connected by its owner; its reconnect strategy knows whether it
- * was ever ready. Not part of the package's API.
+ * was ever ready. With a `commandTimeout` every command it sends — one already sent included
+ * (`rejectInFlight`) — rejects after that many ms, a command waiting for a reconnect too, and the TCP
+ * connect is bounded by it (agbossjs/agboss#928); the child queue's subscribers have none: their
+ * `PING` and subscribe are bounded by the watch's liveness. Not part of the package's API.
  *
  * @internal
  */
 export function clientOf(
   url: string,
   strategyOf: (wasReady: () => boolean) => ReconnectStrategy = reconnectStrategyOf,
+  commandTimeout?: number,
 ): NodeRedisClient {
   let wasReady = false;
   let client: NodeRedisClient;
   try {
     client = createClient({
       url,
-      socket: { reconnectStrategy: strategyOf(() => wasReady) },
+      socket: {
+        reconnectStrategy: strategyOf(() => wasReady),
+        ...(commandTimeout === undefined ? {} : { connectTimeout: commandTimeout }),
+      },
+      ...(commandTimeout === undefined
+        ? {}
+        : { commandOptions: { timeout: commandTimeout, rejectInFlight: true } }),
     });
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
@@ -172,6 +187,8 @@ export class RedisConnection implements OnInit, OnDestroy, OnAbandon {
    * @internal
    */
   readonly watchLivenessSeconds: number;
+  /** How long a command may wait for its answer, in ms (the driver's `timeouts.commandTimeout`, agbossjs/agboss#928). */
+  readonly commandTimeout: number;
   readonly #optOut: RedisDurabilityOptOut | undefined;
   readonly #url: string;
   /** The subscribers handed out and not ended yet: a stop that gave their owner up destroys them. */
@@ -191,8 +208,10 @@ export class RedisConnection implements OnInit, OnDestroy, OnAbandon {
     this.#url = settings.url;
     this.watchLivenessSeconds =
       checkedWatchLivenessOf(settings.watchLivenessSeconds) ?? DEFAULT_WATCH_LIVENESS_SECONDS;
-    this.native = clientOf(settings.url);
-    this.client = this.native;
+    this.commandTimeout =
+      checkedCommandTimeoutOf(settings.commandTimeout) ?? DEFAULT_COMMAND_TIMEOUT;
+    this.native = clientOf(settings.url, reconnectStrategyOf, this.commandTimeout);
+    this.client = timedClientOf(this.native, this.commandTimeout, new DeadSocketWatch(this.native));
   }
 
   /**
@@ -266,7 +285,7 @@ export class RedisConnection implements OnInit, OnDestroy, OnAbandon {
    * acknowledged write, is refused.
    */
   async onInit(): Promise<void> {
-    await this.native.connect();
+    await connectBounded(this.native, this.commandTimeout, this.clock);
     try {
       await this.requireSupportedTopology();
       await this.requireDurability();

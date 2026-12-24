@@ -35,13 +35,22 @@ import { StoreDescriptor } from '@agboss/core';
 import { StoreErasure } from '@agboss/core';
 
 // @public
+export const DEFAULT_COMMAND_TIMEOUT = 10000;
+
+// @public
 export const DEFAULT_KEY_PREFIX = "agboss:";
 
 // @public
 export const DEFAULT_WATCH_LIVENESS_SECONDS = 10;
 
+// @public (undocumented)
+export const MAX_COMMAND_TIMEOUT = 30000;
+
 // @public
 export const MAX_WATCH_LIVENESS_SECONDS = 3600;
+
+// @public
+export const MIN_COMMAND_TIMEOUT = 100;
 
 // @public
 export const REDIS_COORDINATION_STORES: readonly [typeof RedisExecutionLeaseRepository, typeof RedisChildExecutionQueueRepository, typeof RedisRateLimitRepository];
@@ -97,6 +106,7 @@ export interface RedisClient {
 export class RedisConnection implements OnInit, OnDestroy, OnAbandon {
     constructor(source?: RedisConnectionSettings | ResolvedSettings, clock?: Clock);
     readonly client: RedisClient;
+    readonly commandTimeout: number;
     durability(): Promise<RedisDurability>;
     readonly keyPrefix: string;
     onAbandon(): void;
@@ -111,10 +121,31 @@ export class RedisConnection implements OnInit, OnDestroy, OnAbandon {
 
 // @public
 export interface RedisConnectionSettings {
+    readonly commandTimeout?: number;
     readonly durabilityOptOut?: RedisDurabilityOptOut;
     readonly keyPrefix?: string;
     readonly url: string;
     readonly watchLivenessSeconds?: number;
+}
+
+// @public
+export class RedisConnectTimeoutError extends AGBossError {
+    constructor(options: RedisConnectTimeoutErrorOptions);
+    // (undocumented)
+    static readonly code: "redis.connect-timeout";
+    // (undocumented)
+    readonly code: typeof RedisConnectTimeoutError.code;
+    // (undocumented)
+    name: string;
+    readonly timeout: number;
+}
+
+// @public
+export interface RedisConnectTimeoutErrorOptions {
+    // (undocumented)
+    readonly cause?: unknown;
+    // (undocumented)
+    readonly timeout: number;
 }
 
 // @public
@@ -141,7 +172,7 @@ export interface RedisDriverOptions {
 }
 
 // @public
-export type RedisDriverTimeouts = Pick<DriverTimeouts, "watchLiveness">;
+export type RedisDriverTimeouts = Pick<DriverTimeouts, "watchLiveness" | "commandTimeout">;
 
 // @public
 export interface RedisDurability {
@@ -257,6 +288,7 @@ export interface RedisTopology {
 
 // Warnings were encountered during analysis:
 //
+// src/connection/settings.ts - (ae-undocumented) Missing documentation for "MAX_COMMAND_TIMEOUT".
 // src/errors.ts - (ae-undocumented) Missing documentation for "message".
 // src/errors.ts - (ae-undocumented) Missing documentation for "cause".
 // src/errors.ts - (ae-undocumented) Missing documentation for "code".
@@ -274,6 +306,11 @@ export interface RedisTopology {
 // src/errors.ts - (ae-undocumented) Missing documentation for "name".
 // src/errors.ts - (ae-undocumented) Missing documentation for "tenantId".
 // src/errors.ts - (ae-undocumented) Missing documentation for "executionId".
+// src/errors.ts - (ae-undocumented) Missing documentation for "code".
+// src/errors.ts - (ae-undocumented) Missing documentation for "code".
+// src/errors.ts - (ae-undocumented) Missing documentation for "name".
+// src/errors.ts - (ae-undocumented) Missing documentation for "timeout".
+// src/errors.ts - (ae-undocumented) Missing documentation for "cause".
 // src/errors.ts - (ae-undocumented) Missing documentation for "code".
 // src/errors.ts - (ae-undocumented) Missing documentation for "code".
 // src/errors.ts - (ae-undocumented) Missing documentation for "name".

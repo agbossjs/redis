@@ -10,8 +10,8 @@ import { timeoutSettingsOf } from "./connection/driver-settings.js";
 import type { RedisDurabilityOptOut } from "./connection/durability.js";
 import { REDIS_COORDINATION_STORES } from "./stores/coordination-stores.js";
 
-/** The time options of `RedisDriver`: the child queue's watch is the only wait Redis has of its own. */
-export type RedisDriverTimeouts = Pick<DriverTimeouts, "watchLiveness">;
+/** The time options of `RedisDriver`: the child queue's watch and the command timeout (Redis has no transaction). */
+export type RedisDriverTimeouts = Pick<DriverTimeouts, "watchLiveness" | "commandTimeout">;
 
 /** `RedisDriver({ url })` options (agbossjs/agboss#1321). */
 export interface RedisDriverOptions {
@@ -24,7 +24,7 @@ export interface RedisDriverOptions {
   readonly keyPrefix?: string | EnvRef<string>;
   /** Start on a server that can lose an acknowledged write — the opt-out names that loss. */
   readonly durabilityOptOut?: RedisDurabilityOptOut;
-  /** How long the child queue's watch may stay silent before it is re-opened (default `DEFAULT_WATCH_LIVENESS`, at least 2 s). */
+  /** How long the child queue's watch may stay silent before it is re-opened (default `DEFAULT_WATCH_LIVENESS`, at least 2 s); `commandTimeout`: how long a command may wait for its answer (default `DEFAULT_COMMAND_TIMEOUT`, 10 s, 100 ms to 30 s). */
   readonly timeouts?: RedisDriverTimeouts;
 }
 

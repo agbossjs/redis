@@ -2,7 +2,11 @@ import type { DriverTimeouts, ResolvedSettings } from "@agboss/core/stores";
 import { z } from "zod";
 import { RedisSettingsError } from "../errors.js";
 import { RedisDurabilityOptOut } from "./durability.js";
-import { checkedWatchLivenessOf, type RedisConnectionSettings } from "./settings.js";
+import {
+  checkedCommandTimeoutOf,
+  checkedWatchLivenessOf,
+  type RedisConnectionSettings,
+} from "./settings.js";
 
 /**
  * The settings `RedisDriver` resolved (agbossjs/agboss#1321f): its options with the `secret(…)` of
@@ -33,13 +37,18 @@ const Resolved = z.object({
     })
     .optional(),
   watchLiveness: z.number().optional(),
+  commandTimeout: z
+    .number({ error: "commandTimeout must be a whole number of milliseconds" })
+    .optional(),
 });
 
-/** What a driver's `timeouts` hold, as settings fields: the watch's liveness only (Redis has no transaction or command timeout). */
+/** What a driver's `timeouts` hold, as settings fields: the watch's liveness and the command timeout (Redis has no transaction). */
 export const timeoutSettingsOf = (
-  timeouts: Pick<DriverTimeouts, "watchLiveness"> | undefined,
-): Record<string, number> =>
-  timeouts?.watchLiveness === undefined ? {} : { watchLiveness: timeouts.watchLiveness };
+  timeouts: Pick<DriverTimeouts, "watchLiveness" | "commandTimeout"> | undefined,
+): Record<string, number> => ({
+  ...(timeouts?.watchLiveness === undefined ? {} : { watchLiveness: timeouts.watchLiveness }),
+  ...(timeouts?.commandTimeout === undefined ? {} : { commandTimeout: timeouts.commandTimeout }),
+});
 
 /** The connection settings of a driver's resolved settings; `RedisSettingsError` for one that is none. */
 export function settingsOfResolved(resolved: ResolvedSettings): RedisConnectionSettings {
@@ -48,16 +57,18 @@ export function settingsOfResolved(resolved: ResolvedSettings): RedisConnectionS
     throw new RedisSettingsError({
       message: `the Redis driver's settings are wrong — ${parsed.error.issues.map((issue) => issue.message).join("; ")}`,
     });
-  const { url: secret, keyPrefix, durabilityOptOut, watchLiveness } = parsed.data;
+  const { url: secret, keyPrefix, durabilityOptOut, watchLiveness, commandTimeout } = parsed.data;
   const url = secret.reveal();
   if (url.length === 0) throw new RedisSettingsError({ message: "the driver's url is empty" });
   const watchLivenessSeconds = checkedWatchLivenessOf(
     watchLiveness === undefined ? undefined : watchLiveness / 1000,
   );
+  const checkedTimeout = checkedCommandTimeoutOf(commandTimeout);
   return {
     url,
     ...(keyPrefix === undefined ? {} : { keyPrefix }),
     ...(durabilityOptOut === undefined ? {} : { durabilityOptOut }),
     ...(watchLivenessSeconds === undefined ? {} : { watchLivenessSeconds }),
+    ...(checkedTimeout === undefined ? {} : { commandTimeout: checkedTimeout }),
   };
 }

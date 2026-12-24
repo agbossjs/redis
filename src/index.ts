@@ -12,7 +12,10 @@ export { RedisConnection } from "./connection/redis-connection.js";
 export type { RedisClient } from "./connection/redis-client.js";
 export { RedisDriver, type RedisDriverOptions, type RedisDriverTimeouts } from "./driver.js";
 export {
+  DEFAULT_COMMAND_TIMEOUT,
   DEFAULT_KEY_PREFIX,
+  MAX_COMMAND_TIMEOUT,
+  MIN_COMMAND_TIMEOUT,
   DEFAULT_WATCH_LIVENESS_SECONDS,
   MAX_WATCH_LIVENESS_SECONDS,
   type RedisConnectionSettings,
@@ -20,6 +23,8 @@ export {
 export { RedisDurabilityOptOut, type RedisDurability } from "./connection/durability.js";
 export type { RedisTopology } from "./connection/deployment.js";
 export {
+  RedisConnectTimeoutError,
+  type RedisConnectTimeoutErrorOptions,
   RedisDeploymentError,
   RedisDurabilityError,
   RedisLeaseKeyConflictError,
