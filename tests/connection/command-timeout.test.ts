@@ -29,7 +29,7 @@ const timedClientOf = (client: RedisClient, timeout: number): RedisClient =>
   timedOn(client, timeout, new DeadSocketWatch(clientOf(URL)));
 
 /** A client whose every command rejects with `error`. */
-const failing = (error: unknown): RedisClient => {
+const failing = (error: Error): RedisClient => {
   const fail = (): Promise<never> => Promise.reject(error);
   return {
     evalSha: fail,
