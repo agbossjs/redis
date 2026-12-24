@@ -151,6 +151,14 @@ describe.skipIf(DURABLE_URL === "")(
       expect(await call).toBeInstanceOf(StoreError.OutcomeUnknown);
       expect(await direct.exists(key("never-arrived"))).toBe(0);
       proxy.reconnect();
+      // closed once the link is back: a close that meets a reconnect on a socket the proxy has already cut never ends
+      // (node-redis tells it of neither data nor an end), and this connection has no clock that bounds it
+      await vi.waitFor(
+        () => {
+          expect(connection.native.isReady).toBe(true);
+        },
+        { timeout: 10_000 },
+      );
     });
 
     it("a command issued while the link is down waits in the offline queue, and runs once it is back", async () => {
