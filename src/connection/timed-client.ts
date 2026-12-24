@@ -1,6 +1,7 @@
 import { StoreError, StoreOutcomeSource } from "@agboss/core/stores";
 import type { Milliseconds } from "@agboss/core/units";
-import { TimeoutError, TimeoutReadError } from "@redis/client";
+import { ErrorReply, TimeoutError, TimeoutReadError } from "@redis/client";
+import type { DeadSocketWatch } from "./dead-socket.js";
 import type { RedisClient } from "./redis-client.js";
 
 /** What the errors are attributed to: the one connection every store shares. */
@@ -39,13 +40,32 @@ export async function mappingTimeout<T>(
   }
 }
 
+/** `run`, its end told to the watch of the connection: an answer (a refusal of the server's is one), or a timeout. */
+async function watched<T>(watch: DeadSocketWatch, run: () => Promise<T>): Promise<T> {
+  const mark = watch.issued();
+  try {
+    const answer = await run();
+    watch.answered();
+    return answer;
+  } catch (error) {
+    if (error instanceof ErrorReply) watch.answered();
+    else if (isCommandTimeout(error)) watch.timedOut(mark);
+    throw error;
+  }
+}
+
 /**
  * `client` as the stores' interface, every command's timeout mapped (`mappingTimeout`): the one seam
- * the three stores' commands and scripts go through. `timeout` is the one the client was created with.
+ * the three stores' commands and scripts go through. `timeout` is the one the client was created with;
+ * `watch` replaces the client's socket when a timeout shows it is dead.
  */
-export function timedClientOf(client: RedisClient, timeout: number): RedisClient {
+export function timedClientOf(
+  client: RedisClient,
+  timeout: number,
+  watch: DeadSocketWatch,
+): RedisClient {
   const timed = <T>(operation: string, run: () => Promise<T>): Promise<T> =>
-    mappingTimeout(operation, timeout, run);
+    mappingTimeout(operation, timeout, () => watched(watch, run));
   return {
     evalSha: (sha, options) => timed("EVALSHA", () => client.evalSha(sha, options)),
     eval: (source, options) => timed("EVAL", () => client.eval(source, options)),

@@ -10,7 +10,8 @@ import { SimpleError, TimeoutError, TimeoutReadError } from "@redis/client";
 import { describe, expect, it } from "vitest";
 import { clientOf } from "../../src/connection/redis-connection.js";
 import type { RedisClient } from "../../src/connection/redis-client.js";
-import { timedClientOf } from "../../src/connection/timed-client.js";
+import { DeadSocketWatch } from "../../src/connection/dead-socket.js";
+import { timedClientOf as timedOn } from "../../src/connection/timed-client.js";
 import {
   DEFAULT_COMMAND_TIMEOUT,
   MAX_COMMAND_TIMEOUT,
@@ -22,6 +23,10 @@ import { revealing } from "../support/application-context.js";
 
 const URL = "redis://app:secret@cache:6379/0";
 const TIMEOUT = 2500;
+
+/** `client` under a watch of a connection that is never up: nothing is replaced (`dead-socket.test.ts` has the rest). */
+const timedClientOf = (client: RedisClient, timeout: number): RedisClient =>
+  timedOn(client, timeout, new DeadSocketWatch(clientOf(URL)));
 
 /** A client whose every command rejects with `error`. */
 const failing = (error: unknown): RedisClient => {

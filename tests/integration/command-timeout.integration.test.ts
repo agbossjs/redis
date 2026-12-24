@@ -1,7 +1,7 @@
 /**
  * agbossjs/agboss#928 — a Redis that accepts and never answers (a TCP proxy that drops every byte:
  * no FIN, no RST). A command sent after the handshake rejects `StoreError.CallTimeout` within the
- * command timeout, though the reply is awaited on a socket that stays open; `connect()` against a
+ * command timeout, though the reply is awaited on a socket that stays open, and that socket is then replaced; `connect()` against a
  * server that never finishes the handshake rejects `RedisConnectTimeoutError` and leaves no socket.
  */
 import { StoreError, StoreOutcomeSource } from "@agboss/core/stores";
@@ -41,6 +41,14 @@ describe.skipIf(DURABLE_URL === "")("agbossjs/agboss#928: a server that never an
     return { proxy, connection };
   }
 
+  /** The first answer of fifty pings, each bounded by the command timeout; the last error when none is answered. */
+  async function answerOf(connection: RedisConnection): Promise<unknown> {
+    let outcome: unknown;
+    for (let attempt = 0; attempt < 50 && outcome !== "PONG"; attempt += 1)
+      outcome = await connection.client.ping().catch((e: unknown) => e);
+    return outcome;
+  }
+
   it("a command sent after the handshake rejects StoreError.CallTimeout, the socket still open", async () => {
     const { proxy, connection } = await throughProxy();
     await connection.onInit();
@@ -67,6 +75,34 @@ describe.skipIf(DURABLE_URL === "")("agbossjs/agboss#928: a server that never an
       .catch((e: unknown) => e);
 
     expect(error).toBeInstanceOf(StoreError.CallTimeout);
+  });
+
+  it("the dead socket is replaced: a command after the timeout is answered on a new connection", async () => {
+    const { proxy, connection } = await throughProxy();
+    await connection.onInit();
+
+    proxy.cut();
+    const error = await connection.client.ping().catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(StoreError.CallTimeout);
+    expect(await answerOf(connection)).toBe("PONG");
+  });
+
+  it("a new connection that is swallowed too is replaced again, until one is answered", async () => {
+    const { proxy, connection } = await throughProxy();
+    await connection.onInit();
+
+    proxy.cut();
+    proxy.swallowNew(true);
+    const failures = [
+      await connection.client.ping().catch((e: unknown) => e),
+      await connection.client.ping().catch((e: unknown) => e),
+      await connection.client.ping().catch((e: unknown) => e),
+    ];
+    for (const failure of failures) expect(failure).toBeInstanceOf(StoreError.CallTimeout);
+    proxy.swallowNew(false);
+
+    expect(await answerOf(connection)).toBe("PONG");
   });
 
   it("onInit against a server that never finishes the handshake rejects RedisConnectTimeoutError and destroys the client", async () => {

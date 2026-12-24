@@ -206,7 +206,8 @@ or a fractional number is a `RedisSettingsError` at start, agbossjs/agboss#928) 
 waiting for a reconnect and one already sent to a frozen server alike. It rejects with
 `StoreError.CallTimeout` (`store.call-timeout`, `source: Command`, the driver's error as `cause`),
 a read as a write: the outcome is unknown, so a step under a lease hands the tree over and the next
-holder reconciles. `connect()` is bounded by the same time: a server that accepts the connection and
+holder reconciles. When nothing at all was answered since the timed-out command was issued, the connection is taken for
+dead and replaced: the client's other waiting commands reject, and the next ones run on the new connection. `connect()` is bounded by the same time: a server that accepts the connection and
 never finishes the handshake rejects with `RedisConnectTimeoutError` (`redis.connect-timeout`) and the
 client is destroyed. node-redis's per-command timeout reaches a command already sent only with
 `rejectInFlight`, an `@experimental` option of `@redis/client` 6.4, so the dependency is pinned to

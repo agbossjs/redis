@@ -10,6 +10,7 @@ import { CLUSTER_SETTINGS, type OnAbandon, type ResolvedSettings } from "@agboss
 import { createClient } from "@redis/client";
 import type { NodeRedisClient, RedisClient } from "./redis-client.js";
 import { connectBounded } from "./connect-bounded.js";
+import { DeadSocketWatch } from "./dead-socket.js";
 import { timedClientOf } from "./timed-client.js";
 import { closeBounded, destroyed } from "./close-bounded.js";
 import { RedisConnectionClosedError, RedisSettingsError } from "../errors.js";
@@ -210,7 +211,7 @@ export class RedisConnection implements OnInit, OnDestroy, OnAbandon {
     this.commandTimeout =
       checkedCommandTimeoutOf(settings.commandTimeout) ?? DEFAULT_COMMAND_TIMEOUT;
     this.native = clientOf(settings.url, reconnectStrategyOf, this.commandTimeout);
-    this.client = timedClientOf(this.native, this.commandTimeout);
+    this.client = timedClientOf(this.native, this.commandTimeout, new DeadSocketWatch(this.native));
   }
 
   /**
